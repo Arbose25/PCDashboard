@@ -1,4 +1,4 @@
-name: Build PC Dashboard V2 USB package
+name: Build PC Dashboard Beta v1.0.0 package
 
 on:
   push:
@@ -9,6 +9,7 @@ on:
       - "docs/**"
       - "README.md"
       - ".github/workflows/build-v2-test.yml"
+
   workflow_dispatch:
 
 permissions:
@@ -149,10 +150,10 @@ jobs:
       - name: Upload V2 test package
         uses: actions/upload-artifact@v4
         with:
-          name: PCDashboard-V2-USB-Windows-x64
+          name: PCDashboard-Beta-v1.0.0-Windows-x64
           path: |
             dist/PCDashboard-V2-USB-Portable-Windows-x64.zip
-            dist/PCDashboard-Setup-Windows-x64.exe
+            dist/PCDashboard-Beta-v1.0.0-Setup-Windows-x64.exe
             dist/PCDashboard/PCDashboard.exe
             dist/PCDashboard/PCDashboardViewer.apk
           if-no-files-found: error
