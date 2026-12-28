@@ -1,38 +1,53 @@
-# PC Dashboard V2
+# PC Dashboard (Beta) v1.0.0
 
-**USB-only Windows PC monitoring dashboard for Android 4.4+ devices.**
+**A USB-only Windows PC monitoring dashboard for Android phones and tablets.**
 
-PC Dashboard V2 displays live PC hardware and system statistics on an Android phone or tablet. It uses Android Debug Bridge (ADB) over USB and a companion Android WebView app. It does not require Wi-Fi, internet, Bluetooth, or LAN.
+PC Dashboard displays live system information from a Windows PC on a connected Android device. Communication between the PC and Android viewer uses USB through Android Debug Bridge (ADB). No Wi-Fi, LAN, Bluetooth, or local network connection is used.
 
-## Download and test
+## Downloads
 
-Windows installer and portable downloads are published as GitHub Actions artifacts under **Actions → Build PC Dashboard V2 USB test package**. Download the artifact named `PCDashboard-V2-USB-Windows-x64`.
+Download the Windows portable package from the **v1.0.0 GitHub Release**.
 
-Read the complete **[USB-only installation and troubleshooting guide](docs/INSTALLATION.md)** before installing.
+The package includes the Windows launcher, Android companion viewer APK, ADB platform tools, LibreHardwareMonitor, Spotify helper, monitoring script, and setup notes. Keep the extracted folder intact.
 
 ## Features
 
-- CPU/GPU utilization and available temperature sensors
-- Dynamic processor and graphics adapter names
-- RAM, disk, network throughput and uptime
-- CPU/GPU history graphs
-- Optional Spotify Now Playing and artwork
-- ADB USB dashboard transfer
-- Android companion viewer built for Android 4.4/API 19+
-- LibreHardwareMonitor configured to start minimized
+- CPU and GPU utilization and available temperature sensors
+- Detected processor and graphics adapter names
+- Memory and disk activity
+- Network throughput and system uptime
+- CPU and GPU history monitoring
+- Optional Spotify Now Playing information and album artwork
+- USB dashboard transfer through ADB
+- Android companion viewer compatible with Android 4.4/API 19 and later
 
-## Project folders
+## Quick start
 
-- `PCDashboard/` — Windows launcher, PowerShell monitor, Spotify helper, and dependencies
-- `AndroidViewer/` — Android companion WebView application
-- `.github/workflows/build-v2-test.yml` — Windows and Android package build
+1. On Android, enable Developer options and USB debugging.
+2. Connect the Android device to the Windows PC using a USB data cable.
+3. Unlock Android and accept the USB debugging authorization prompt.
+4. Extract the downloaded Windows portable ZIP.
+5. Run `PCDashboard.exe`.
+6. Use the Start controls in the Windows launcher. The launcher installs/updates the companion APK through USB and opens the dashboard.
 
-## Build notes
+See [docs/INSTALLATION.md](docs/INSTALLATION.md) for full setup and troubleshooting instructions.
 
-The Android viewer is built with Gradle and Java 17. The Windows launcher is packaged with PyInstaller. The test workflow bundles the APK, ADB, LibreHardwareMonitor, Spotify helper, and Windows EXE into a portable ZIP.
+## Requirements
 
-This V2 test build is intended for validation before the first stable release. Do not treat it as a production release until USB connection, Android WebView refresh, and hardware readings have been tested on target devices.
+- Windows 10/11, 64-bit
+- Android 4.4/API 19 or later
+- USB data cable and USB debugging enabled
+- LibreHardwareMonitor sensor availability for temperature readings
+- Spotify for Windows with an active media session for Now Playing integration
 
-## License
+## Privacy and connectivity
 
-PC Dashboard source and bundled third-party components may have different license terms. Review their respective license and notice files before redistribution.
+PC Dashboard transfers the dashboard page and artwork to Android storage over USB. The Android viewer reads those local files. The viewer does not need internet or network permission.
+
+## Release notes — Beta v1.0.0
+
+First public beta of the USB-only PC monitoring dashboard, including the Windows launcher and Android WebView companion viewer. This is the tested pre-redesign build.
+
+## Third-party components
+
+The distribution bundles third-party components including Android platform-tools and LibreHardwareMonitor. Their respective licenses and notices apply. Review the bundled notices and upstream project terms before redistribution.
