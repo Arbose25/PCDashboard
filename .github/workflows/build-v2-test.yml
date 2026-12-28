@@ -33,13 +33,17 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK platform and build tools
         shell: pwsh
         run: |
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+          if (!$env:ANDROID_HOME) {
+            if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT }
+            else { throw "GitHub Windows runner did not expose ANDROID_HOME." }
+          }
+          $sdkmanager = Get-ChildItem (Join-Path $env:ANDROID_HOME "cmdline-tools") -Filter "sdkmanager.bat" -Recurse | Select-Object -First 1 -ExpandProperty FullName
+          if (!$sdkmanager) { throw "Android SDK command-line tools were not found." }
+          & $sdkmanager --licenses | Out-Null
+          & $sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
           if ($LASTEXITCODE -ne 0) { throw "Android SDK platform/build-tools installation failed." }
 
       - name: Set up Gradle
