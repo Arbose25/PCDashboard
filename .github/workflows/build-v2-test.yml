@@ -2,7 +2,7 @@ name: Build PC Dashboard V2 USB package
 
 on:
   push:
-    branches: [main]
+    branches: [main, "design/minimal-landscape-dashboard"]
     paths:
       - "PCDashboard/**"
       - "AndroidViewer/**"
