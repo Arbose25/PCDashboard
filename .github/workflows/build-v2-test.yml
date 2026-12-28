@@ -158,3 +158,5 @@ jobs:
             dist/PCDashboard/PCDashboardViewer.apk
           if-no-files-found: error
           retention-days: 30
+
+# Beta v1.0.0 is built from the main branch by the normal workflow.
