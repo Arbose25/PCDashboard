@@ -6,9 +6,9 @@ PC Dashboard V2 displays live PC hardware and system statistics on an Android ph
 
 ## Download and test
 
-This repository is being prepared as the fresh V2 project. Test builds are published as GitHub Actions artifacts under **Actions → Build PC Dashboard V2 USB test package**. Download the artifact named `PCDashboard-V2-USB-Test`.
+Windows installer and portable downloads are published as GitHub Actions artifacts under **Actions → Build PC Dashboard V2 USB test package**. Download the artifact named `PCDashboard-V2-USB-Windows-x64`.
 
-Read the complete **[USB-only installation and troubleshooting guide](docs/INSTALLATION-V2.md)** before installing.
+Read the complete **[USB-only installation and troubleshooting guide](docs/INSTALLATION.md)** before installing.
 
 ## Features
 
@@ -25,7 +25,7 @@ Read the complete **[USB-only installation and troubleshooting guide](docs/INSTA
 
 - `PCDashboard/` — Windows launcher, PowerShell monitor, Spotify helper, and dependencies
 - `AndroidViewer/` — Android companion WebView application
-- `.github/workflows/build-v2-test.yml` — Windows and Android test build
+- `.github/workflows/build-v2-test.yml` — Windows and Android package build
 
 ## Build notes
 
