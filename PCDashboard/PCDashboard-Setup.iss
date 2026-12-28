@@ -1,16 +1,16 @@
-#define AppName "PC Dashboard"
-#define AppVersion "1.0.0"
+#define AppName "PC Dashboard V2"
+#define AppVersion "2.0.0"
 
 [Setup]
-AppId={{E1A63C1B-4563-43EA-8D32-61B3AC4F0A2E}
+AppId={{B72F7E83-2C2D-4B87-A6D3-BF6B0A72D3E1}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=PC Dashboard
-DefaultDirName={autopf}\PCDashboard
-DefaultGroupName=PC Dashboard
+DefaultDirName={autopf}\PCDashboardV2
+DefaultGroupName=PC Dashboard V2
 SourceDir=..
 OutputDir=dist
-OutputBaseFilename=PCDashboard-Setup-Windows-x64
+OutputBaseFilename=PCDashboard-V2-Setup-Windows-x64
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=admin
 Compression=lzma2
