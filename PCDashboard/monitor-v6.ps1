@@ -91,63 +91,32 @@ function Get-CounterValue($path) {
 
 function Make-Graph($history, $color) {
 
-    if ($history.Count -eq 0) {
-        $history = @(0)
-    }
-
-    $points = @()
-
-    for ($i = 0; $i -lt $history.Count; $i++) {
-
-        if ($history.Count -eq 1) {
-            $x = 300
-        }
-        else {
-            $x = [math]::Round(
-                $i * 300 / ($history.Count - 1), 1
-            )
-        }
-
-        # Correct 0-100% graph scaling
-        $value = [math]::Max(0, [math]::Min(100, $history[$i]))
-
-        $y = [math]::Round(90 - ($value * 0.8), 1)
-
-        $points += "$x,$y"
-    }
-
-    $linePoints = $points -join " "
-    $areaPoints = "0,90 $linePoints 300,90"
+    if ($history.Count -eq 0) { $history = @(0) }
+    $latest = [math]::Max(0, [math]::Min(100, [double]$history[-1]))
+    $circumference = 2 * [math]::PI * 38
+    $dash = [math]::Round($circumference * $latest / 100, 2)
+    $gap = [math]::Round($circumference - $dash, 2)
+    $display = [math]::Round($latest, 0)
 
     $svg = @"
-<svg viewBox="0 0 300 100"
-     width="100%" height="65"
-     preserveAspectRatio="none"
-     xmlns="http://www.w3.org/2000/svg">
-
-<line x1="0" y1="10" x2="300" y2="10" stroke="#333333" stroke-width="1"/>
-<line x1="0" y1="30" x2="300" y2="30" stroke="#333333" stroke-width="1"/>
-<line x1="0" y1="50" x2="300" y2="50" stroke="#333333" stroke-width="1"/>
-<line x1="0" y1="70" x2="300" y2="70" stroke="#333333" stroke-width="1"/>
-<line x1="0" y1="90" x2="300" y2="90" stroke="#333333" stroke-width="1"/>
-
-<polygon points="$areaPoints"
-         fill="$color"
-         fill-opacity="0.13"/>
-
-<polyline points="$linePoints"
-          fill="none"
-          stroke="$color"
-          stroke-width="2.5"
-          stroke-linejoin="round"
-          stroke-linecap="round"/>
-
+<svg viewBox="0 0 120 120" width="100%" height="112"
+     xmlns="http://www.w3.org/2000/svg" role="img">
+  <circle cx="60" cy="60" r="38" fill="none"
+          stroke="#343434" stroke-width="7"/>
+  <circle cx="60" cy="60" r="38" fill="none"
+          stroke="$color" stroke-width="7"
+          stroke-linecap="round"
+          stroke-dasharray="$dash $gap"
+          transform="rotate(-90 60 60)"/>
+  <text x="60" y="57" text-anchor="middle"
+        fill="#FFFFFF" font-size="21" font-family="Arial"
+        font-weight="bold">$display%</text>
+  <text x="60" y="73" text-anchor="middle"
+        fill="#A0A0A0" font-size="8" font-family="Arial">CURRENT</text>
 </svg>
 "@
-
     return $svg
 }
-
 
 # ------------------------------------------
 # LIBREHARDWAREMONITOR TEMPERATURES
