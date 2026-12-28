@@ -394,6 +394,20 @@ class DashboardApp:
             install = run_capture([
                 str(self.adb), "-s", device, "install", "-r", str(self.viewer_apk)
             ], timeout=90)
+            install_output = (install.stdout + "\n" + install.stderr).lower()
+            if install.returncode != 0 and (
+                "inconsistent certificates" in install_output
+                or "signatures do not match" in install_output
+                or "update incompatible" in install_output
+            ):
+                # CI debug signing keys can change between builds; replace the old test viewer.
+                run_capture([
+                    str(self.adb), "-s", device, "uninstall", "com.pcdashboard.viewer"
+                ], timeout=30)
+                install = run_capture([
+                    str(self.adb), "-s", device, "install", str(self.viewer_apk)
+                ], timeout=90)
+
             if install.returncode != 0 or "success" not in (install.stdout + install.stderr).lower():
                 raise RuntimeError(
                     "Could not install the Android USB viewer APK.\n"
