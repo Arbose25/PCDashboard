@@ -436,364 +436,65 @@ $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
 <title>PC Dashboard V4</title>
 
 <style>
-
-* {
-    box-sizing: border-box;
-}
-
-body {
-    background: #050505;
-    color: #ffffff;
-    font-family: Arial, sans-serif;
-    margin: 0;
-    padding: 9px;
-    text-align: center;
-}
-
-.header {
-    overflow: hidden;
-    margin: 3px 5px 10px;
-}
-
-.header-left {
-    float: left;
-    text-align: left;
-}
-
-.header-right {
-    float: right;
-    text-align: right;
-}
-
-h2 {
-    font-size: 20px;
-    margin: 0;
-    color: #ffffff;
-    letter-spacing: 1px;
-}
-
-.date {
-    font-size: 10px;
-    color: #888888;
-    margin-top: 3px;
-}
-
-.clock {
-    font-size: 17px;
-    font-weight: bold;
-    margin-top: 2px;
-}
-
-.grid {
-    width: 100%;
-    overflow: hidden;
-}
-
-.card {
-    float: left;
-    width: 49%;
-    margin: 0.5%;
-    min-height: 78px;
-    padding: 8px 4px;
-    background: #111111;
-    border: 1px solid #303030;
-    border-radius: 9px;
-}
-
-
-.label {
-    color: #D0D0D0;
-    font-size: 15px;
-    font-weight: bold;
-    letter-spacing: 2px;
-}
-
-.small {
-    color: #E0E0E0;
-    font-size: 14px;
-    font-weight: normal;
-}
-
-.graph-footer {
-    color: #BBBBBB;
-    font-size: 11px;
-    margin-top: 2px;
-}
-
-.date {
-    font-size: 12px;
-    color: #BBBBBB;
-    margin-top: 3px;
-}
-
-
-.value {
-    color: #ffffff;
-    font-size: 28px;
-    font-weight: bold;
-    margin: 7px 0;
-}
-
-
-.graphs {
-    width: 100%;
-    overflow: hidden;
-    margin-top: 5px;
-}
-
-.graph {
-    float: left;
-    width: 49%;
-    height: 78px;
-    margin: 0.5%;
-    padding: 6px 4px;
-    background: #111111;
-    border: 1px solid #303030;
-    border-radius: 9px;
-    overflow: hidden;
-}
-
-.graph svg {
-    display: block;
-    width: 100%;
-    height: 32px;
-    margin-top: 3px;
-}
-
-.graph-footer {
-    color: #777777;
-    font-size: 8px;
-    margin-top: 1px;
-}
-
-
-.footer {
-    clear: both;
-    padding-top: 10px;
-    color: #777777;
-    font-size: 10px;
-}
-
-.network .card {
-    min-height: 55px;
-}
-
-.network .value {
-    font-size: 19px;
-    margin: 5px 0;
-}
-
-
-
-.music-panel {
-    clear: both;
-    width: 99%;
-    margin: 5px 0.5%;
-    padding: 9px 12px;
-    background: #111111;
-    border: 1px solid #303030;
-    border-radius: 9px;
-    text-align: left;
-    min-height: 65px;
-    overflow: hidden;
-}
-
-.music-heading {
-    color: #BBBBBB;
-    font-size: 12px;
-    font-weight: bold;
-    letter-spacing: 1px;
-}
-
-.music-status {
-    float: right;
-    color: #FFFFFF;
-    font-size: 11px;
-}
-
-.music-title {
-    color: #FFFFFF;
-    font-size: 17px;
-    font-weight: bold;
-    margin-top: 5px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.music-artist {
-    color: #CCCCCC;
-    font-size: 13px;
-    margin-top: 3px;
-}
-
-.music-album {
-    color: #999999;
-    font-size: 11px;
-    margin-top: 2px;
-}
-
-/* ALBUM ARTWORK */
-
-.music-content {
-    display: table;
-    width: 100%;
-    margin-top: 7px;
-}
-
-.album-art-wrap {
-    display: table-cell;
-    width: 76px;
-    vertical-align: middle;
-}
-
-.album-art {
-    width: 76px;
-    height: 76px;
-    border-radius: 5px;
-}
-
-.music-info {
-    display: table-cell;
-    vertical-align: middle;
-    padding-left: 12px;
-    overflow: hidden;
-}
-
-.temp {
-    font-size: 18px;
-    font-weight: normal;
-    color: #CCCCCC;
-    margin-left: 7px;
-}
-
+* { box-sizing:border-box; }
+body { margin:0; padding:12px 18px; background:#050505; color:#f5f5f5; font-family:Arial,sans-serif; }
+.header { display:flex; align-items:center; justify-content:space-between; margin:0 2px 12px; }
+.header-left { text-align:left; }
+.header-right { text-align:right; }
+h2 { margin:0; font-size:19px; letter-spacing:1.8px; font-weight:600; }
+.date { color:#858585; font-size:11px; margin-top:3px; }
+.clock { font-size:16px; font-weight:600; }
+.grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.card { min-height:76px; padding:10px 13px; background:#101010; border:1px solid #262626; border-radius:8px; text-align:left; }
+.label { color:#a5a5a5; font-size:11px; font-weight:600; letter-spacing:1.5px; }
+.value { color:#fafafa; font-size:28px; font-weight:600; margin:5px 0 2px; }
+.small { color:#b0b0b0; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.temp { color:#bcbcbc; font-size:15px; font-weight:400; margin-left:7px; }
+.graphs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:8px; }
+.graph { display:flex; align-items:center; justify-content:space-between; min-height:112px; padding:7px 15px; background:#101010; border:1px solid #262626; border-radius:8px; text-align:left; }
+.graph-meta { display:flex; flex-direction:column; gap:5px; }
+.graph svg { width:106px; height:106px; flex-shrink:0; }
+.graph-footer { color:#777; font-size:9px; }
+.music-panel { display:flex; align-items:center; gap:12px; margin-top:8px; padding:8px 12px; min-height:80px; background:#101010; border:1px solid #262626; border-radius:8px; text-align:left; }
+.album-art { width:62px; height:62px; border-radius:5px; object-fit:cover; }
+.music-info { min-width:0; flex:1; }
+.music-heading { color:#999; font-size:10px; font-weight:600; letter-spacing:1.2px; }
+.music-status { float:right; color:#aaa; font-size:10px; }
+.music-title { margin-top:5px; color:#f5f5f5; font-size:14px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.music-artist,.music-album { margin-top:2px; color:#aaa; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.network { margin-top:8px; }
+.network .card { min-height:52px; }
+.network .value { font-size:18px; margin:3px 0 0; }
+.footer { padding-top:7px; color:#777; font-size:9px; text-align:center; letter-spacing:.3px; }
 </style>
 
 </head>
 
 <body>
-
 <div class="header">
-
-    <div class="header-left">
-        <h2>SYSTEM MONITOR</h2>
-        <div class="date">$date</div>
-    </div>
-
-    <div class="header-right">
-        <div class="clock">$time</div>
-        <div class="date">WINDOWS 11</div>
-    </div>
-
+  <div class="header-left"><h2>SYSTEM MONITOR</h2><div class="date">$date</div></div>
+  <div class="header-right"><div class="clock">$time</div><div class="date">WINDOWS 11</div></div>
 </div>
-
 <div class="grid">
-
-    <div class="card">
-        <div class="label">CPU</div>
-            <div class="value">
-            $cpu%
-        <span class="temp">$cpuTemp&deg;C</span>
-        </div>
-    <div class="small">$processorNameHTML</div>
-    </div>
-
-    <div class="card">
-        <div class="label">GPU</div>
-        <div class="value">
-        $gpu%
-        <span class="temp">$gpuTemp&deg;C</span>
-        </div>
-        <div class="small">$gpuNameHTML</div>
-    </div>
-
-    <div class="card">
-        <div class="label">MEMORY</div>
-        <div class="value">$ramPercent%</div>
-        <div class="small">$usedRAM / $([math]::Round($totalRAM,1)) GB</div>
-    </div>
-
-    <div class="card">
-        <div class="label">DISK ACTIVITY</div>
-        <div class="value">$disk%</div>
-        <div class="small">PHYSICAL DISK</div>
-    </div>
-
+  <div class="card"><div class="label">CPU</div><div class="value">$cpu%<span class="temp">$cpuTemp&deg;C</span></div><div class="small">$processorNameHTML</div></div>
+  <div class="card"><div class="label">GPU</div><div class="value">$gpu%<span class="temp">$gpuTemp&deg;C</span></div><div class="small">$gpuNameHTML</div></div>
+  <div class="card"><div class="label">MEMORY</div><div class="value">$ramPercent%</div><div class="small">$usedRAM / $([math]::Round($totalRAM,1)) GB</div></div>
+  <div class="card"><div class="label">DISK ACTIVITY</div><div class="value">$disk%</div><div class="small">PHYSICAL DISK</div></div>
 </div>
-
 <div class="graphs">
-
-    <div class="graph">
-
-        <div class="label">CPU HISTORY</div>
-
-        $cpuGraph
-
-        <div class="graph-footer">
-            60 SAMPLES | 0–100%
-        </div>
-
-    </div>
-
-    <div class="graph">
-
-        <div class="label">GPU HISTORY</div>
-
-        $gpuGraph
-
-        <div class="graph-footer">
-            60 SAMPLES | 0–100%
-        </div>
-
-    </div>
-
+  <div class="graph"><div class="graph-meta"><div class="label">CPU USAGE</div><div class="value">$cpu%</div><div class="graph-footer">LIVE · 0–100%</div></div>$cpuGraph</div>
+  <div class="graph"><div class="graph-meta"><div class="label">GPU USAGE</div><div class="value">$gpu%</div><div class="graph-footer">LIVE · 0–100%</div></div>$gpuGraph</div>
 </div>
-
-
-
 <div class="music-panel">
-    <div class="music-heading">
-        NOW PLAYING
-        <span class="music-status">$spotifyStatusHTML</span>
-    </div>
-
-    <div class="music-content">
-        <div class="album-art-wrap">
-            <img class="album-art" src="album_art.jpg" alt="Album artwork">
-        </div>
-
-        <div class="music-info">
-            <div class="music-title">$spotifyTitleHTML</div>
-            <div class="music-artist">$spotifyArtistHTML</div>
-            <div class="music-album">$spotifyAlbumHTML</div>
-        </div>
-    </div>
+  <img class="album-art" src="album_art.jpg" alt="Album artwork">
+  <div class="music-info"><div class="music-heading">NOW PLAYING <span class="music-status">$spotifyStatusHTML</span></div>
+  <div class="music-title">$spotifyTitleHTML</div><div class="music-artist">$spotifyArtistHTML</div><div class="music-album">$spotifyAlbumHTML</div></div>
 </div>
-
-
-
 <div class="grid network">
-
-    <div class="card">
-        <div class="label">DOWNLOAD</div>
-        <div class="value">$download MB/s</div>
-    </div>
-
-    <div class="card">
-        <div class="label">UPLOAD</div>
-        <div class="value">$upload MB/s</div>
-    </div>
-
+  <div class="card"><div class="label">DOWNLOAD</div><div class="value">$download MB/s</div></div>
+  <div class="card"><div class="label">UPLOAD</div><div class="value">$upload MB/s</div></div>
 </div>
-
-<div class="footer">
-
-    SYSTEM UPTIME: $uptimeText<br>
-    MONOCHROME EDITION | USB MONITORING<br>
-    UPDATED: $time
-
-</div>
-
+<div class="footer">SYSTEM UPTIME: $uptimeText &nbsp; · &nbsp; MONOCHROME EDITION &nbsp; · &nbsp; UPDATED: $time</div>
 </body>
 </html>
 "@
