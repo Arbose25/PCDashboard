@@ -4,7 +4,7 @@ PC Dashboard V2 is designed to show Windows PC statistics on an Android phone or
 
 ## Download
 
-Download the complete test package from the GitHub Actions artifact named `PCDashboard-V2-USB-Test`. Extract the ZIP and keep the entire `PCDashboard` folder together.
+Download the complete V2 package from the GitHub Actions artifact named `PCDashboard-V2-USB-Windows-x64`. Extract the ZIP and keep the entire `PCDashboard` folder together.
 
 The package contains:
 - `PCDashboard.exe` — Windows launcher
