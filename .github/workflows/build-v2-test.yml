@@ -1,4 +1,4 @@
-name: Build PC Dashboard V2 USB test package
+name: Build PC Dashboard V2 USB package
 
 on:
   push:
@@ -6,6 +6,8 @@ on:
     paths:
       - "PCDashboard/**"
       - "AndroidViewer/**"
+      - "docs/**"
+      - "README.md"
       - ".github/workflows/build-v2-test.yml"
   workflow_dispatch:
 
@@ -33,6 +35,12 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform and build tools
+        shell: pwsh
+        run: |
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+          if ($LASTEXITCODE -ne 0) { throw "Android SDK platform/build-tools installation failed." }
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -111,13 +119,13 @@ jobs:
         shell: pwsh
         run: |
           @'
-          PC Dashboard V2 - USB-only test build
+          PC Dashboard V2 - USB-only Windows package
 
           This version uses a companion Android WebView APK. It does not require Wi-Fi, internet, Bluetooth, or LAN.
           Connect Android by USB, enable USB debugging, accept the RSA authorization prompt, then launch PCDashboard.exe.
           The Windows launcher installs PCDashboardViewer.apk over ADB and starts it. Dashboard HTML and artwork are transferred over USB.
           Keep the complete folder together. The viewer targets Android 4.4 (API 19) and later.
-          This is a test build; hardware and Android compatibility should be validated on the target devices.
+          Use the installer or portable ZIP. The Android viewer APK is installed automatically by the Windows launcher.
           '@ | Set-Content "dist\PCDashboard\README-FIRST.txt" -Encoding UTF8
 
       - name: Install Inno Setup
