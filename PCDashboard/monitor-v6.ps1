@@ -192,7 +192,7 @@ try {
     $processor = Get-CimInstance Win32_Processor -ErrorAction Stop |
         Select-Object -First 1
     if ($processor.Name) {
-        $processorName = ([string]$processor.Name).Trim() -replace '\s+Processor\s*
+        $processorName = ([string]$processor.Name).Trim() -replace '\s+Processor\s*$', ''
     }
 }
 catch {}
@@ -204,16 +204,15 @@ try {
             $_.Name -notmatch 'Microsoft Basic|Remote Display|Virtual Display|Parsec|Indirect Display'
         })
 
-    # Prefer a named discrete NVIDIA/AMD/Intel Arc adapter over an integrated GPU.
     $preferredGpu = $videoAdapters |
         Where-Object { $_.Name -match 'NVIDIA|GeForce|RTX|GTX|Radeon RX|Intel Arc' } |
         Select-Object -First 1
 
     if ($preferredGpu) {
-        $gpuName = ([string]$preferredGpu.Name).Trim() -replace '\s+Graphics\s*
+        $gpuName = ([string]$preferredGpu.Name).Trim() -replace '\s+Graphics\s*$', ''
     }
     elseif ($videoAdapters.Count -gt 0) {
-        $gpuName = ([string]$videoAdapters[0].Name).Trim() -replace '\s+Graphics\s*
+        $gpuName = ([string]$videoAdapters[0].Name).Trim() -replace '\s+Graphics\s*$', ''
     }
 }
 catch {}
