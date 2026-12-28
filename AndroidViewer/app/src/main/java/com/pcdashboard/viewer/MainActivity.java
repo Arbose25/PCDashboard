@@ -2,6 +2,8 @@ package com.pcdashboard.viewer;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.os.Build;
+import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.view.View;
 import android.view.WindowManager;
@@ -54,7 +56,30 @@ public class MainActivity extends Activity {
         message.setBackgroundColor(0xFF050505);
         root.addView(message, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
-        handler.post(refresh);
+
+        // Android 6+ requires runtime permission for shared-storage HTML files.
+        if (Build.VERSION.SDK_INT >= 23 &&
+            checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE}, 41
+            );
+        } else {
+            handler.post(refresh);
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(
+        int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 41) {
+            if (grantResults.length > 0 &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                handler.post(refresh);
+            } else {
+                showMessage("Storage permission is required to display the USB dashboard.\nPlease grant storage access in Android app settings.");
+            }
+        }
     }
 
     private void showMessage(String text) {
