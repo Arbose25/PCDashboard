@@ -1,78 +1,75 @@
-# PC Dashboard V2 — USB-only installation guide
+# PC Dashboard (Beta) v1.0.0 — Installation Guide
 
-PC Dashboard V2 is designed to show Windows PC statistics on an Android phone or tablet using **USB only**. It does not require Wi-Fi, internet, Bluetooth, or a local network.
+PC Dashboard displays Windows PC monitoring information on an Android phone or tablet using a direct USB connection.
 
-## Download
+**No Wi-Fi, LAN, Bluetooth, internet, or local network is required between the PC and Android device.**
 
-Download the complete V2 package from the GitHub Actions artifact named `PCDashboard-V2-USB-Windows-x64`. Extract the ZIP and keep the entire `PCDashboard` folder together.
+## Package contents
 
-The package contains:
+The Windows portable package contains:
 - `PCDashboard.exe` — Windows launcher
-- `PCDashboardViewer.apk` — Android 4.4-compatible WebView viewer
-- `monitor-v6.ps1` — Windows metrics collection and dashboard generation
-- `spotify_nowplaying.exe` — optional Spotify integration
-- `platform-tools/` — Android Debug Bridge
+- `PCDashboardViewer.apk` — Android dashboard viewer (installed automatically by the launcher)
+- `monitor-v6.ps1` — metrics collection and dashboard generation
+- `spotify_nowplaying.exe` — optional Spotify media-session helper
+- `platform-tools/` — ADB
 - `LibreHardwareMonitor/` — hardware sensor provider
 
-## Android setup
+Keep the complete directory structure intact.
 
-1. Open Settings → About phone/tablet.
-2. Tap Build number seven times to enable Developer options.
-3. Open Developer options and enable USB debugging.
-4. Connect the Android device to the Windows PC using a USB data cable.
-5. Unlock Android and accept the USB debugging authorization prompt. On a trusted personal PC, you may select Always allow from this computer.
+## Android preparation
 
-No Wi-Fi or internet connection is required.
+1. Open **Settings → About phone/tablet**.
+2. Tap **Build number** seven times to enable Developer options (the wording can vary by device).
+3. Open **Developer options** and enable **USB debugging**.
+4. Connect the device to the PC with a USB data cable.
+5. Unlock the Android device and accept the USB debugging authorization prompt. Only allow a PC you trust.
 
 ## Windows setup
 
-1. Extract the entire portable ZIP to a normal folder, for example `C:\PCDashboardV2`.
-2. Keep all files and subfolders in place.
-3. Run `PCDashboard.exe`. Approve the Windows administrator prompt if requested.
-4. Select the Android device if more than one is connected.
-5. Press START ALL if it has not started automatically.
+1. Download the portable ZIP from the GitHub Release assets.
+2. Extract the ZIP to a normal folder, for example `C:\PCDashboard`.
+3. Do not move individual files out of the extracted folder.
+4. Run `PCDashboard.exe`. Approve the Windows administrator prompt if requested.
+5. Select your Android device if the launcher asks you to choose one.
+6. Press **START ALL** if the services do not start automatically.
 
-The launcher starts LibreHardwareMonitor, starts the PowerShell monitor, waits for the first HTML dashboard, transfers the page and artwork over USB, installs or updates `PCDashboardViewer.apk` using ADB, and opens the viewer app.
+The launcher starts LibreHardwareMonitor, starts the PowerShell monitoring loop, transfers the dashboard and album artwork over ADB, installs or updates the Android viewer APK, and opens the viewer.
 
-## How the Android viewer works
+## Stop and disconnect
 
-The companion app uses Android WebView to display `/sdcard/PCDashboard/index.html`. It checks the file and refreshes the page periodically. The Windows monitor transfers an updated HTML file and artwork over ADB. This avoids Android's file-opening intent chooser and WPS Office.
-
-The viewer targets Android API 19 (Android 4.4) and later. On Android 4.4, the viewer can read the shared-storage dashboard path without modern runtime storage permission prompts.
-
-## Stop
-
-Press STOP in the Windows launcher before disconnecting the cable. This stops the monitoring process and the hardware-monitor process started by the launcher. The viewer can be closed on Android.
+1. Press **STOP** in the Windows launcher.
+2. Close the dashboard viewer on Android.
+3. Disconnect the USB cable.
 
 ## Troubleshooting
 
-### ADB does not show the device
+### ADB does not detect the device
 - Confirm USB debugging is enabled.
-- Unlock the device and accept the RSA authorization prompt.
-- Use a USB data cable, not a charge-only cable.
-- Try another USB port and press Refresh.
+- Unlock Android and accept the RSA authorization dialog.
+- Use a data-capable USB cable.
+- Try another USB port and use Refresh in the launcher.
 
-### Viewer installs but shows “Waiting for PC Dashboard”
+### The viewer displays “Waiting for PC Dashboard”
 - Keep the USB cable connected.
-- Confirm START ALL is running on Windows.
+- Confirm monitoring is running on Windows.
 - Check `monitor.log` beside the launcher for ADB push errors.
-- Press Open tablet dashboard after monitoring starts.
+- Use **Open tablet dashboard** after monitoring starts.
 
-### Android says app not installed
-- Check available storage.
-- Remove an older manually installed viewer if package signatures differ, then run START ALL to install the bundled APK.
-- Confirm the device is Android 4.4 or later and supports the APK's ABI-independent Java code.
+### Android reports that the app cannot be installed
+- Check available device storage.
+- If a previously installed APK has a different signing key, uninstall that old viewer and run the Windows launcher again.
+- Confirm Android 4.4/API 19 or later.
 
-### CPU/GPU names or temperatures are missing
-Names are read from Windows hardware information. Temperature readings depend on the sensors exposed by LibreHardwareMonitor and may show N/A on unsupported hardware.
+### Temperature readings show N/A
+Temperature readings depend on sensors exposed by LibreHardwareMonitor and supported by the PC hardware. Utilization and other readings can still work when a temperature sensor is unavailable.
 
 ### Spotify information is missing
-Spotify integration is optional and requires Spotify for Windows with an active Windows media session.
+Spotify integration is optional. It requires Spotify for Windows and an active Windows media session.
 
-## Privacy and connection
+## USB-only and privacy notes
 
-PC Dashboard V2 uses ADB over USB for device detection, APK installation, dashboard transfer, and updates. The Android viewer reads the transferred local HTML and artwork. It does not need network access.
+ADB handles device detection, APK installation, dashboard HTML transfer, and artwork transfer over USB. The Android viewer displays the local files transferred to device storage. It does not need Wi-Fi or internet.
 
-## Test status
+## Beta status
 
-This is the V2 USB-only test package. It must be tested on the intended Android models, especially Android 4.4.2, before being promoted to a public stable release.
+This is **PC Dashboard (Beta) v1.0.0**, the first tested beta release. Hardware sensor availability can vary by PC. Please report reproducible bugs with Windows version, Android model/version, and relevant launcher log excerpts.
