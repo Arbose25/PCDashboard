@@ -2,7 +2,7 @@ name: Build PC Dashboard V2 USB test package
 
 on:
   push:
-    branches: [v2-usb-companion]
+    branches: [main]
     paths:
       - "PCDashboard/**"
       - "AndroidViewer/**"
@@ -30,6 +30,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -75,16 +78,21 @@ jobs:
           Copy-Item (Join-Path $extract "platform-tools\*") "dist\PCDashboard\platform-tools" -Recurse -Force
           if (!(Test-Path "dist\PCDashboard\platform-tools\adb.exe")) { throw "adb.exe missing." }
 
-      - name: Extract LibreHardwareMonitor
+      - name: Download and verify LibreHardwareMonitor
         shell: pwsh
         run: |
-          $zip = "PCDashboard\LibreHardwareMonitor.zip"
-          if (!(Test-Path $zip)) { throw "LibreHardwareMonitor.zip missing." }
+          $ErrorActionPreference = "Stop"
+          $zip = Join-Path $env:RUNNER_TEMP "LibreHardwareMonitor.zip"
+          $url = "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/download/v0.9.6/LibreHardwareMonitor.zip"
+          Invoke-WebRequest $url -OutFile $zip
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = "086d9f1b5a99e643edc2cfaaac16051685b551e4c5ac0b32a57c58c0e529c001"
+          if ($actual -ne $expected) { throw "LibreHardwareMonitor archive SHA-256 verification failed: $actual" }
           $extract = Join-Path $env:RUNNER_TEMP "lhm"
           New-Item -ItemType Directory -Force -Path $extract | Out-Null
           Expand-Archive -Path $zip -DestinationPath $extract -Force
           $exe = Get-ChildItem $extract -Filter "LibreHardwareMonitor.exe" -Recurse | Select-Object -First 1
-          if (!$exe) { throw "LibreHardwareMonitor.exe not found." }
+          if (!$exe) { throw "LibreHardwareMonitor.exe not found in verified upstream archive." }
           Copy-Item (Join-Path $extract "*") "dist\PCDashboard\LibreHardwareMonitor" -Recurse -Force
 
       - name: Build Spotify helper
@@ -112,6 +120,15 @@ jobs:
           This is a test build; hardware and Android compatibility should be validated on the target devices.
           '@ | Set-Content "dist\PCDashboard\README-FIRST.txt" -Encoding UTF8
 
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { throw "Inno Setup compiler was not found." }
+          & $iscc "PCDashboard\PCDashboard-Setup.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed." }
+
       - name: Create portable ZIP
         shell: pwsh
         run: |
@@ -120,9 +137,10 @@ jobs:
       - name: Upload V2 test package
         uses: actions/upload-artifact@v4
         with:
-          name: PCDashboard-V2-USB-Test
+          name: PCDashboard-V2-USB-Windows-x64
           path: |
             dist/PCDashboard-V2-USB-Portable-Windows-x64.zip
+            dist/PCDashboard-Setup-Windows-x64.exe
             dist/PCDashboard/PCDashboard.exe
             dist/PCDashboard/PCDashboardViewer.apk
           if-no-files-found: error
