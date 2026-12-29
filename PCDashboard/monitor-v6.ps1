@@ -147,9 +147,8 @@ function Find-LHMHardwareTemperature($nodes, $hardwarePattern, $sensorPattern, $
     return $null
 }
 
-function Get-Temperature($kind) {
+function Get-Temperature($kind, $data) {
     try {
-        $data = Invoke-RestMethod -Uri "http://127.0.0.1:8085/data.json" -TimeoutSec 2 -ErrorAction Stop
         $sensor = $null
 
         if ($kind -eq "GPU") {
@@ -264,9 +263,13 @@ while ($true) {
     # DISK ACTIVITY
     $disk = Get-CounterValue '\PhysicalDisk(_Total)\% Disk Time'
 
-    # CPU AND GPU TEMPERATURE
-    $cpuTemp = Get-Temperature "CPU"
-    $gpuTemp = Get-Temperature "GPU"
+    # Read LibreHardwareMonitor once per cycle and reuse its sensor snapshot.
+    $lhmSnapshot = $null
+    try {
+        $lhmSnapshot = Invoke-RestMethod -Uri "http://127.0.0.1:8085/data.json" -TimeoutSec 2 -ErrorAction Stop
+    } catch {}
+    $cpuTemp = Get-Temperature "CPU" $lhmSnapshot
+    $gpuTemp = Get-Temperature "GPU" $lhmSnapshot
     Write-Host "CPU Temperature: $cpuTemp"
     Write-Host "GPU Temperature: $gpuTemp"
 
