@@ -15,6 +15,8 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $invCulture = [System.Globalization.CultureInfo]::InvariantCulture
 $pollIntervalMs = 5000
 $lhmUrl = "http://127.0.0.1:8085/data.json"
+$cmdPort = 38421
+$cmdSocketName = "pcdashboard_cmd"
 
 # Run at BelowNormal priority so monitoring never contends with foreground apps/games.
 try {
@@ -236,6 +238,134 @@ function Invoke-AdbQuiet([string]$arguments, [int]$timeoutMs = 8000) {
 }
 
 # ------------------------------------------
+# USB COMMAND LISTENER (0% CPU IDLE, ZERO SSD WRITES)
+# Connects over ADB-forwarded abstract UNIX socket to receive Spotify button taps.
+# ------------------------------------------
+
+$cmdClientReady = $false
+$cmdClient = $null
+$adbForwardActive = $false
+try {
+    if (-not ("PCDashboard.AdbCommandClient" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+
+namespace PCDashboard {
+    public class AdbCommandClient : IDisposable {
+        private readonly int _port;
+        private readonly ConcurrentQueue<string> _queue = new ConcurrentQueue<string>();
+        private readonly AutoResetEvent _signal = new AutoResetEvent(false);
+        private volatile bool _running;
+        private TcpClient _tcp;
+        private Thread _worker;
+
+        public AdbCommandClient(int port) {
+            _port = port;
+            _running = true;
+            _worker = new Thread(RunLoop);
+            _worker.IsBackground = true;
+            _worker.Start();
+        }
+
+        public bool IsConnected {
+            get {
+                TcpClient c = _tcp;
+                return c != null && c.Connected;
+            }
+        }
+
+        private void RunLoop() {
+            while (_running) {
+                TcpClient client = null;
+                try {
+                    client = new TcpClient();
+                    IAsyncResult ar = client.BeginConnect("127.0.0.1", _port, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(1000)) {
+                        client.Close();
+                        SleepQuiet(2000);
+                        continue;
+                    }
+                    client.EndConnect(ar);
+                    _tcp = client;
+                    using (NetworkStream ns = client.GetStream())
+                    using (StreamReader reader = new StreamReader(ns, Encoding.UTF8)) {
+                        while (_running) {
+                            string line = reader.ReadLine();
+                            if (line == null) break;
+                            string cmd = line.Trim().ToLowerInvariant();
+                            if (cmd.Length > 0) {
+                                _queue.Enqueue(cmd);
+                                _signal.Set();
+                            }
+                        }
+                    }
+                } catch {
+                    // Viewer not open or USB briefly paused; retry quietly.
+                } finally {
+                    _tcp = null;
+                    if (client != null) {
+                        try { client.Close(); } catch { }
+                    }
+                }
+                SleepQuiet(2000);
+            }
+        }
+
+        private void SleepQuiet(int ms) {
+            int waited = 0;
+            while (_running && waited < ms) {
+                Thread.Sleep(100);
+                waited += 100;
+            }
+        }
+
+        public bool WaitForCommand(int timeoutMs) {
+            if (!_queue.IsEmpty) return true;
+            return _signal.WaitOne(Math.Max(50, timeoutMs));
+        }
+
+        public bool TryDequeue(out string cmd) {
+            return _queue.TryDequeue(out cmd);
+        }
+
+        public void Dispose() {
+            _running = false;
+            TcpClient c = _tcp;
+            if (c != null) {
+                try { c.Close(); } catch { }
+            }
+            try { _signal.Set(); } catch { }
+            try {
+                if (_worker != null && _worker.IsAlive) _worker.Join(500);
+            } catch { }
+            try { _signal.Dispose(); } catch { }
+        }
+    }
+}
+"@ -ErrorAction Stop
+    }
+    $cmdClientReady = $true
+}
+catch {
+    $cmdClientReady = $false
+}
+
+$adbForwardActive = Invoke-AdbQuiet "-s `"$device`" forward tcp:$cmdPort localabstract:$cmdSocketName" 5000
+if ($cmdClientReady -and $adbForwardActive) {
+    try {
+        $cmdClient = New-Object PCDashboard.AdbCommandClient($cmdPort)
+    }
+    catch {
+        $cmdClient = $null
+    }
+}
+
+# ------------------------------------------
 # NATIVE IN-PROCESS SPOTIFY (WINRT GSMTC)
 # ZERO EXTERNAL EXE, ZERO PYINSTALLER, ZERO TEMP WRITES
 # Uses content-hashed filenames with real image extension (.png/.jpg)
@@ -299,6 +429,7 @@ try {
 
     [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime] | Out-Null
     [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType=WindowsRuntime] | Out-Null
+    [Windows.Media.MediaPlaybackAutoRepeatMode, Windows.Media, ContentType=WindowsRuntime] | Out-Null
     [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime] | Out-Null
     [Windows.Storage.Streams.IInputStream, Windows.Storage.Streams, ContentType=WindowsRuntime] | Out-Null
 
@@ -327,6 +458,64 @@ function Save-ArtworkMeta([string]$key, [string]$fileName, [string]$hash) {
     Move-Item -Path $tempMetaFile -Destination $artworkMetaFile -Force
 }
 
+function Get-SpotifySession {
+    if (-not $script:winrtReady) { return $null }
+    if ($null -eq $script:gsmtcManager) {
+        if ((Get-Date) -lt $script:gsmtcRetryAt) { return $null }
+        $script:gsmtcManager = Await-WinRT ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+    }
+    $sessions = $script:gsmtcManager.GetSessions()
+    foreach ($s in $sessions) {
+        if ($s.SourceAppUserModelId -and $s.SourceAppUserModelId -match 'spotify') {
+            return $s
+        }
+    }
+    return $null
+}
+
+function Invoke-SpotifyControl([string]$cmd) {
+    if (-not $script:winrtReady) { return $false }
+    try {
+        $session = Get-SpotifySession
+        if ($null -eq $session) { return $false }
+        $pb = $session.GetPlaybackInfo()
+        switch ($cmd) {
+            "play" {
+                $null = Await-WinRT ($session.TryTogglePlayPauseAsync()) ([bool])
+                return $true
+            }
+            "next" {
+                $null = Await-WinRT ($session.TrySkipNextAsync()) ([bool])
+                return $true
+            }
+            "prev" {
+                $null = Await-WinRT ($session.TrySkipPreviousAsync()) ([bool])
+                return $true
+            }
+            "shuffle" {
+                $current = ($null -ne $pb -and $pb.IsShuffleActive -eq $true)
+                $null = Await-WinRT ($session.TryChangeShuffleActiveAsync(-not $current)) ([bool])
+                return $true
+            }
+            "repeat" {
+                $mode = if ($null -ne $pb -and $null -ne $pb.AutoRepeatMode) { $pb.AutoRepeatMode.ToString() } else { "None" }
+                $nextMode = switch ($mode) {
+                    "None"  { [Windows.Media.MediaPlaybackAutoRepeatMode]::List }
+                    "List"  { [Windows.Media.MediaPlaybackAutoRepeatMode]::Track }
+                    default { [Windows.Media.MediaPlaybackAutoRepeatMode]::None }
+                }
+                $null = Await-WinRT ($session.TryChangeAutoRepeatModeAsync($nextMode)) ([bool])
+                return $true
+            }
+        }
+    }
+    catch {
+        $script:gsmtcManager = $null
+        $script:gsmtcRetryAt = (Get-Date).AddSeconds(5)
+    }
+    return $false
+}
+
 function Get-SpotifyStatus {
     $result = @{
         available = $false
@@ -334,6 +523,8 @@ function Get-SpotifyStatus {
         artist = "Spotify not active"
         album = ""
         status = "NO MUSIC"
+        shuffle = $false
+        repeat = "NONE"
         artwork_name = $script:lastArtName
         artwork_updated = $false
     }
@@ -346,20 +537,7 @@ function Get-SpotifyStatus {
     }
 
     try {
-        if ($null -eq $script:gsmtcManager) {
-            if ((Get-Date) -lt $script:gsmtcRetryAt) { return $result }
-            $script:gsmtcManager = Await-WinRT ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
-        }
-
-        $sessions = $script:gsmtcManager.GetSessions()
-        $spotifySession = $null
-        foreach ($s in $sessions) {
-            if ($s.SourceAppUserModelId -and $s.SourceAppUserModelId -match 'spotify') {
-                $spotifySession = $s
-                break
-            }
-        }
-
+        $spotifySession = Get-SpotifySession
         if ($null -eq $spotifySession) {
             return $result
         }
@@ -375,6 +553,8 @@ function Get-SpotifyStatus {
         $result.artist = if ([string]::IsNullOrWhiteSpace($props.Artist)) { "Unknown artist" } else { [string]$props.Artist }
         $result.album = if ([string]::IsNullOrWhiteSpace($props.AlbumTitle)) { "" } else { [string]$props.AlbumTitle }
         $result.status = if ($null -ne $playback) { $playback.PlaybackStatus.ToString().ToUpperInvariant() } else { "UNKNOWN" }
+        $result.shuffle = ($null -ne $playback -and $playback.IsShuffleActive -eq $true)
+        $result.repeat = if ($null -ne $playback -and $null -ne $playback.AutoRepeatMode) { $playback.AutoRepeatMode.ToString().ToUpperInvariant() } else { "NONE" }
 
         $trackKey = $result.title + "|" + $result.artist + "|" + $result.album
         $cachedArtExists = ($null -ne $script:lastArtName) -and (Test-Path (Join-Path $folder $script:lastArtName))
@@ -654,8 +834,10 @@ $shuffleIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><pat
 $previousIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 5v14M19 5L8 12l11 7z"/></svg>'
 $nextIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 5v14M5 5l11 7-11 7z"/></svg>'
 $repeatIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3"/></svg>'
+$repeatOneIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3"/><path d="M11 10.5l1.5-1v5"/></svg>'
 $pauseIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>'
 $playArrowIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>'
+$githubIcon = '<svg class="gh-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>'
 
 # ------------------------------------------
 # MAIN MONITORING LOOP
@@ -807,6 +989,9 @@ try {
         else {
             $playIcon = $playArrowIcon
         }
+        $shuffleClass = if ($spotifyData.shuffle) { "control active" } else { "control muted" }
+        $repeatClass = if ($spotifyData.repeat -eq "LIST" -or $spotifyData.repeat -eq "TRACK") { "control active" } else { "control muted" }
+        $activeRepeatIcon = if ($spotifyData.repeat -eq "TRACK") { $repeatOneIcon } else { $repeatIcon }
 
         $dlText = $download.ToString("0.00", $invCulture)
         $ulText = $upload.ToString("0.00", $invCulture)
@@ -859,10 +1044,17 @@ td.song-cell{padding:0 12px}
 .musicstatus{font-size:10px;color:#888888;letter-spacing:0.8px;margin-bottom:2px;white-space:nowrap}
 .song{font-size:15px;font-weight:bold;color:#F5F5F5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .artist{font-size:12px;color:#AAAAAA;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-td.ctrl-cell{width:200px;text-align:right;white-space:nowrap}
-.control{display:inline-block;width:32px;height:32px;margin-left:6px;vertical-align:middle;text-align:center}
-.control svg{width:22px;height:22px;margin-top:5px;fill:none;stroke:#F5F5F5;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.control.play svg{fill:#FFFFFF;stroke:#FFFFFF}
+td.ctrl-cell{width:228px;text-align:right;white-space:nowrap}
+a.control{display:inline-block;width:36px;height:36px;margin-left:5px;vertical-align:middle;text-align:center;text-decoration:none;border-radius:18px;border:1px solid transparent;-webkit-tap-highlight-color:rgba(255,255,255,0.22)}
+a.control svg{width:22px;height:22px;margin-top:6px;fill:none;stroke:#F5F5F5;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+a.control.muted svg{stroke:#6E6E6E}
+a.control.active{border-color:#555555;background:#1A1A1A}
+a.control.active svg{stroke:#FFFFFF}
+a.control.play{border-color:#3A3A3A;background:#161616}
+a.control.play svg{fill:#FFFFFF;stroke:#FFFFFF}
+.footer-credit{color:#8A8A8A;font-size:11px;text-align:center;white-space:nowrap}
+.gh-wrap{display:inline-block;margin-left:8px;vertical-align:middle;color:#CCCCCC}
+.gh-icon{width:13px;height:13px;fill:#CCCCCC;vertical-align:middle;margin-right:4px;margin-top:-2px}
 @media(min-width:1200px){
 .brand{font-size:24px}.meta{font-size:14px}
 td.gauge-cell{width:120px}
@@ -871,8 +1063,8 @@ td.gauge-cell{width:120px}
 .heading{font-size:21px}.sub{font-size:15px}.value{font-size:27px}.small{font-size:16px}.net-row{font-size:17px}
 td.art-cell{width:76px}.album{width:66px;height:66px}
 .musicstatus{font-size:13px}.song{font-size:20px}.artist{font-size:16px}
-td.ctrl-cell{width:260px}.control{width:42px;height:42px;margin-left:8px}.control svg{width:28px;height:28px;margin-top:7px}
-td.footer{font-size:14px}
+td.ctrl-cell{width:290px}a.control{width:46px;height:46px;margin-left:7px;border-radius:23px}a.control svg{width:28px;height:28px;margin-top:8px}
+td.footer,.footer-credit{font-size:14px}.gh-icon{width:16px;height:16px}
 }
 </style></head><body><div class="shell">
 <table class="dashboard">
@@ -890,8 +1082,8 @@ td.footer{font-size:14px}
 <td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$cpuTempGraph</td><td class="metric-cell"><div class="heading">CPU TEMPERATURE</div><div class="value">$cpuTempDisplay</div><div class="small">Processor sensor</div></td></tr></table></td>
 <td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$gpuTempGraph</td><td class="metric-cell"><div class="heading">GPU TEMPERATURE</div><div class="value">$gpuTempDisplay</div><div class="small">Graphics sensor</div></td></tr></table></td>
 </tr>
-<tr style="height:15%"><td colspan="6" class="card music"><table class="inner"><tr><td class="art-cell">$artworkHTML</td><td class="song-cell"><div class="musicstatus">NOW PLAYING &#183; $spotifyStatusHTML</div><div class="song">$spotifyTitleHTML</div><div class="artist">$spotifyArtistHTML</div></td><td class="ctrl-cell"><span class="control">$shuffleIcon</span><span class="control">$previousIcon</span><span class="control play">$playIcon</span><span class="control">$nextIcon</span><span class="control">$repeatIcon</span></td></tr></table></td></tr>
-<tr style="height:6%"><td colspan="6" class="footer">SYSTEM UPTIME: $uptimeText &nbsp; | &nbsp; $date &nbsp; $time</td></tr>
+<tr style="height:15%"><td colspan="6" class="card music"><table class="inner"><tr><td class="art-cell">$artworkHTML</td><td class="song-cell"><div class="musicstatus">NOW PLAYING &#183; $spotifyStatusHTML</div><div class="song">$spotifyTitleHTML</div><div class="artist">$spotifyArtistHTML</div></td><td class="ctrl-cell"><a class="$shuffleClass" href="pcd://shuffle">$shuffleIcon</a><a class="control" href="pcd://prev">$previousIcon</a><a class="control play" href="pcd://play">$playIcon</a><a class="control" href="pcd://next">$nextIcon</a><a class="$repeatClass" href="pcd://repeat">$activeRepeatIcon</a></td></tr></table></td></tr>
+<tr style="height:6%"><td colspan="6" class="footer"><div class="footer-credit">Developed by Auritra Bose <span class="gh-wrap">$githubIcon<span>Arbose25</span></span></div></td></tr>
 </table>
 </div></body></html>
 "@
@@ -925,10 +1117,33 @@ td.footer{font-size:14px}
 
         $elapsedMs = $cycleStopwatch.ElapsedMilliseconds
         $sleepMs = [math]::Max(250, [int]($pollIntervalMs - $elapsedMs))
-        Start-Sleep -Milliseconds $sleepMs
+
+        # Wait on the command event (0% CPU) so Spotify button taps respond immediately.
+        if ($null -ne $cmdClient) {
+            if ($cmdClient.WaitForCommand($sleepMs)) {
+                $handledAny = $false
+                $pendingCmd = $null
+                while ($cmdClient.TryDequeue([ref]$pendingCmd)) {
+                    if (Invoke-SpotifyControl $pendingCmd) {
+                        $handledAny = $true
+                    }
+                }
+                if ($handledAny) {
+                    Start-Sleep -Milliseconds 250
+                }
+            }
+            elseif (-not $cmdClient.IsConnected -and ($cycleCount % 6) -eq 0) {
+                $adbForwardActive = Invoke-AdbQuiet "-s `"$device`" forward tcp:$cmdPort localabstract:$cmdSocketName" 4000
+            }
+        }
+        else {
+            Start-Sleep -Milliseconds $sleepMs
+        }
     }
 }
 finally {
+    if ($null -ne $cmdClient) { try { $cmdClient.Dispose() } catch {} }
+    if ($adbForwardActive) { $null = Invoke-AdbQuiet "-s `"$device`" forward --remove tcp:$cmdPort" 3000 }
     if ($null -ne $webClient) { try { $webClient.Dispose() } catch {} }
     if ($null -ne $sha256) { try { $sha256.Dispose() } catch {} }
     if ($null -ne $cpuCounter) { try { $cpuCounter.Dispose() } catch {} }
