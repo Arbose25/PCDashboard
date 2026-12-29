@@ -16,7 +16,7 @@ import java.io.File;
 
 public class MainActivity extends Activity {
     private static final String DASHBOARD = "/sdcard/PCDashboard/index.html";
-    private static final long REFRESH_MS = 5000L;
+    private static final long REFRESH_MS = 10000L;
 
     private WebView webView;
     private TextView message;
