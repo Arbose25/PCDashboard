@@ -89,30 +89,26 @@ function Get-CounterValue($path) {
 # GRAPH GENERATOR
 # ------------------------------------------
 
-function Make-Graph($history, $color) {
+function Make-Graph($history, $color, $displayText = $null, $caption = "CURRENT") {
 
     if ($history.Count -eq 0) { $history = @(0) }
     $latest = [math]::Max(0, [math]::Min(100, [double]$history[-1]))
     $circumference = 2 * [math]::PI * 38
     $dash = [math]::Round($circumference * $latest / 100, 2)
     $gap = [math]::Round($circumference - $dash, 2)
-    $display = [math]::Round($latest, 0)
+    if ([string]::IsNullOrWhiteSpace($displayText)) { $displayText = ([math]::Round($latest, 0).ToString() + "%") }
 
     $svg = @"
-<svg class="gauge" viewBox="0 0 120 120" width="72" height="72"
+<svg class="gauge" viewBox="0 0 120 120" width="76" height="76"
      xmlns="http://www.w3.org/2000/svg" role="img">
-  <circle cx="60" cy="60" r="38" fill="none"
-          stroke="#292929" stroke-width="7"/>
-  <circle cx="60" cy="60" r="38" fill="none"
-          stroke="$color" stroke-width="7"
-          stroke-linecap="round"
-          stroke-dasharray="$dash $gap"
+  <circle cx="60" cy="60" r="38" fill="none" stroke="#292929" stroke-width="7"/>
+  <circle cx="60" cy="60" r="38" fill="none" stroke="$color" stroke-width="7"
+          stroke-linecap="round" stroke-dasharray="$dash $gap"
           transform="rotate(-90 60 60)"/>
-  <text x="60" y="57" text-anchor="middle"
-        fill="#FFFFFF" font-size="21" font-family="Arial"
-        font-weight="bold">$display%</text>
-  <text x="60" y="73" text-anchor="middle"
-        fill="#A0A0A0" font-size="8" font-family="Arial">CURRENT</text>
+  <text x="60" y="57" text-anchor="middle" fill="#FFFFFF" font-size="19"
+        font-family="Arial" font-weight="bold">$displayText</text>
+  <text x="60" y="73" text-anchor="middle" fill="#A0A0A0"
+        font-size="9" font-family="Arial">$caption</text>
 </svg>
 "@
     return $svg
@@ -419,6 +415,172 @@ $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
     $gpuGraph = Make-Graph $gpuHistory "#FFFFFF"
     $ramGraph = Make-Graph @($ramPercent) "#FFFFFF"
     $diskGraph = Make-Graph @($disk) "#FFFFFF"
+    $cpuTempNumber = 0
+    $gpuTempNumber = 0
+    if ("$cpuTemp" -match '^\d+(\.\d+)?
+    # --------------------------------------
+    # CREATE MONOCHROME DASHBOARD
+    # --------------------------------------
+
+    $html = @"
+<!DOCTYPE html>
+<html><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=1024, height=600, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>PC Dashboard</title>
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;background:#000;color:#f5f5f5;font-family:Arial,sans-serif;overflow:hidden}
+body{padding:6px 9px}
+table{border-collapse:separate;border-spacing:5px 4px;table-layout:fixed;width:100%;height:100%}
+td{padding:6px 8px;background:#090909;border:1px solid #303030;border-radius:6px;vertical-align:middle;overflow:hidden}
+.header{height:30px;background:#000;border:0;padding:0 2px}
+.brand{font-size:18px;font-weight:bold;letter-spacing:1px}.meta{font-size:10px;color:#aaa;text-align:right}
+.gauge{width:78px;height:78px;vertical-align:middle}
+.metric{display:inline-block;vertical-align:middle;width:calc(100% - 86px);overflow:hidden}
+.heading{font-size:15px;font-weight:bold;margin-bottom:4px}
+.sub{font-size:11px;color:#aaa;white-space:nowrap;overflow:hidden}
+.value{font-size:17px;font-weight:bold;margin:4px 0}
+.small{font-size:11px;color:#bbb;line-height:1.5}
+.music{height:58px;padding:4px 7px}
+.album{width:48px;height:48px;vertical-align:middle;object-fit:cover}
+.songinfo{display:inline-block;vertical-align:middle;width:27%;padding-left:8px;overflow:hidden}
+.musicstatus{font-size:9px;color:#888}.song{font-size:12px;font-weight:bold;white-space:nowrap;overflow:hidden}.artist{font-size:10px;color:#aaa}
+.controls{display:inline-block;vertical-align:middle;width:31%;text-align:center;white-space:nowrap}
+.control{display:inline-block;width:30px;height:30px;margin:0 3px;vertical-align:middle}
+.control svg{width:24px;height:24px;fill:none;stroke:#fff;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.control.play svg{fill:#fff;stroke:#fff}
+.progress{display:inline-block;vertical-align:middle;width:24%;height:4px;background:#292929}
+.progress span{display:block;width:0;height:4px;background:#fff}
+.footer{height:20px;background:#000;border:0;color:#999;font-size:10px;padding:0 3px}
+</style></head><body>
+<table>
+<tr style="height:7%"><td colspan="6" class="header"><table style="height:auto;border:0;border-spacing:0"><tr><td style="background:#000;border:0;padding:0" class="brand">PC DASHBOARD</td><td style="background:#000;border:0;padding:0" class="meta">USB CONNECTED &nbsp; | &nbsp; $date &nbsp; $time</td></tr></table></td></tr>
+<tr style="height:25%">
+<td colspan="3">$cpuGraph<div class="metric"><div class="heading">CPU</div><div class="sub">$processorNameHTML</div><div class="value">$cpu% &nbsp; | &nbsp; $cpuTemp&#176;C</div><div class="small">Processor utilization</div></div></td>
+<td colspan="3">$gpuGraph<div class="metric"><div class="heading">GPU</div><div class="sub">$gpuNameHTML</div><div class="value">$gpu% &nbsp; | &nbsp; $gpuTemp&#176;C</div><div class="small">Graphics utilization</div></div></td>
+</tr>
+<tr style="height:22%">
+<td colspan="2">$ramGraph<div class="metric"><div class="heading">RAM</div><div class="sub">Memory</div><div class="value">$ramPercent%</div><div class="small">$usedRAM / $([math]::Round($totalRAM,1)) GB</div></div></td>
+<td colspan="2">$diskGraph<div class="metric"><div class="heading">DISK ACTIVITY</div><div class="sub">Physical disk</div><div class="value">$disk%</div><div class="small">System storage activity</div></div></td>
+<td colspan="2"><div class="heading">NETWORK</div><div class="small">Download: $download MB/s<br>Upload: $upload MB/s<br>Uptime: $uptimeText</div></td>
+</tr>
+<tr style="height:22%">
+<td colspan="3">$cpuTempGraph<div class="metric"><div class="heading">CPU TEMPERATURE</div><div class="value">$cpuTemp&#176;C</div><div class="small">Processor sensor</div></div></td>
+<td colspan="3">$gpuTempGraph<div class="metric"><div class="heading">GPU TEMPERATURE</div><div class="value">$gpuTemp&#176;C</div><div class="small">Graphics sensor</div></div></td>
+</tr>
+<tr style="height:12%"><td colspan="6" class="music"><img class="album" src="album_art.jpg" alt="Album artwork"><div class="songinfo"><div class="musicstatus">NOW PLAYING · $spotifyStatusHTML</div><div class="song">$spotifyTitleHTML</div><div class="artist">$spotifyArtistHTML</div></div><div class="controls"><span class="control">$shuffleIcon</span><span class="control">$previousIcon</span><span class="control play">$playIcon</span><span class="control">$nextIcon</span><span class="control">$repeatIcon</span></div><div class="progress"><span></span></div></td></tr>
+<tr style="height:5%"><td colspan="6" class="footer">SYSTEM UPTIME: $uptimeText &nbsp; | &nbsp; $date &nbsp; $time</td></tr>
+</table></body></html>
+"@
+
+    # --------------------------------------
+    # SAVE AND TRANSFER THROUGH USB
+    # --------------------------------------
+
+    Set-Content -Path $tempFile -Value $html -Encoding UTF8
+
+    Move-Item -Path $tempFile -Destination $htmlFile -Force
+
+    & $adb -s $device push $htmlFile /sdcard/PCDashboard/index.html | Out-Null
+
+    if ($spotifyData.artwork_updated -and (Test-Path "$folder\album_art.jpg")) {
+        & $adb -s $device push "$folder\album_art.jpg" /sdcard/PCDashboard/album_art.jpg | Out-Null
+    }
+
+    Write-Host "Updated: $time | CPU: $cpu% | GPU: $gpu% | RAM: $ramPercent% | Disk: $disk%"
+
+    Start-Sleep -Seconds 10
+
+}
+) { $cpuTempNumber = [double]$cpuTemp }
+    if ("$gpuTemp" -match '^\d+(\.\d+)?
+    # --------------------------------------
+    # CREATE MONOCHROME DASHBOARD
+    # --------------------------------------
+
+    $html = @"
+<!DOCTYPE html>
+<html><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=1024, height=600, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta http-equiv="refresh" content="10">
+<title>PC Dashboard</title>
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;background:#000;color:#f5f5f5;font-family:Arial,sans-serif;overflow:hidden}
+body{padding:7px 9px}
+table{border-collapse:separate;border-spacing:5px 5px;table-layout:fixed;width:100%;height:100%}
+td{padding:5px 7px;background:#090909;border:1px solid #303030;border-radius:6px;vertical-align:middle;overflow:hidden}
+.two{width:50%}.three{width:33.333%}
+.header{height:25px;background:#000;border:0;padding:0 2px}
+.brand{font-size:15px;font-weight:bold;letter-spacing:1px}.meta{font-size:8px;color:#aaa;text-align:right}
+.gauge{width:66px;height:66px;vertical-align:middle}
+.metric{display:inline-block;vertical-align:middle;width:calc(100% - 76px);overflow:hidden}
+.heading{font-size:11px;font-weight:bold;margin-bottom:3px}
+.sub{font-size:8px;color:#aaa;white-space:nowrap;overflow:hidden}
+.value{font-size:13px;font-weight:bold;margin:3px 0}
+.small{font-size:8px;color:#bbb;line-height:1.5}
+.music{height:54px;padding:4px 7px}
+.album{width:44px;height:44px;vertical-align:middle;object-fit:cover}
+.songinfo{display:inline-block;vertical-align:middle;width:25%;padding-left:7px;overflow:hidden}
+.musicstatus{font-size:7px;color:#888}.song{font-size:10px;font-weight:bold;white-space:nowrap;overflow:hidden}.artist{font-size:8px;color:#aaa}
+.controls{font-size:8px;letter-spacing:1px;text-align:center;white-space:nowrap}
+.progress{height:4px;background:#292929}.progress span{display:block;width:0;height:4px;background:#fff}
+</style></head><body>
+<table>
+<tr style="height:30px"><td colspan="6" class="header"><table style="height:auto;border:0;border-spacing:0"><tr><td style="background:#000;border:0;padding:0" class="brand">PC DASHBOARD</td><td style="background:#000;border:0;padding:0" class="meta">USB CONNECTED &nbsp; | &nbsp; $date &nbsp; $time</td></tr></table></td></tr>
+<tr style="height:26%">
+<td colspan="3" class="two">$cpuGraph<div class="metric"><div class="heading">CPU</div><div class="sub">$processorNameHTML</div><div class="value">$cpu% &nbsp; · &nbsp; $cpuTemp&deg;C</div><div class="small">Processor utilization</div></div></td>
+<td colspan="3" class="two">$gpuGraph<div class="metric"><div class="heading">GPU</div><div class="sub">$gpuNameHTML</div><div class="value">$gpu% &nbsp; · &nbsp; $gpuTemp&deg;C</div><div class="small">Graphics utilization</div></div></td>
+</tr>
+<tr style="height:22%">
+<td colspan="2" class="three">$ramGraph<div class="metric"><div class="heading">RAM</div><div class="sub">Memory</div><div class="value">$ramPercent%</div><div class="small">$usedRAM / $([math]::Round($totalRAM,1)) GB</div></div></td>
+<td colspan="2" class="three">$diskGraph<div class="metric"><div class="heading">DISK ACTIVITY</div><div class="sub">Physical disk</div><div class="value">$disk%</div><div class="small">System storage activity</div></div></td>
+<td colspan="2" class="three"><div class="heading">INTERFACES</div><div class="small">Download: $download MB/s<br>Upload: $upload MB/s<br>Uptime: $uptimeText</div></td>
+</tr>
+<tr style="height:22%">
+<td colspan="2" class="three"><div class="heading">CPU TEMPERATURE</div><div class="value">$cpuTemp&deg;C</div><div class="small">Processor sensor</div></td>
+<td colspan="2" class="three"><div class="heading">GPU TEMPERATURE</div><div class="value">$gpuTemp&deg;C</div><div class="small">Graphics sensor</div></td>
+<td colspan="2" class="three"><div class="heading">SYSTEM</div><div class="value">$time</div><div class="small">$date</div></td>
+</tr>
+<tr style="height:56px"><td colspan="6" class="music"><img class="album" src="album_art.jpg" alt="Album artwork"><div class="songinfo"><div class="musicstatus">NOW PLAYING · $spotifyStatusHTML</div><div class="song">$spotifyTitleHTML</div><div class="artist">$spotifyArtistHTML</div></div><span class="controls">SHUFFLE &nbsp; PREV &nbsp; PLAY &nbsp; NEXT &nbsp; REPEAT</span><div class="progress"><span></span></div></td></tr>
+</table></body></html>
+"@
+
+    # --------------------------------------
+    # SAVE AND TRANSFER THROUGH USB
+    # --------------------------------------
+
+    Set-Content -Path $tempFile -Value $html -Encoding UTF8
+
+    Move-Item -Path $tempFile -Destination $htmlFile -Force
+
+    & $adb -s $device push $htmlFile `
+        /sdcard/PCDashboard/index.html | Out-Null
+
+      $artFile = "$folder\album_art.jpg"
+
+if (Test-Path $artFile) {
+    & $adb -s $device push $artFile /sdcard/PCDashboard/album_art.jpg | Out-Null
+}
+
+    Write-Host "Updated: $time | CPU: $cpu% | GPU: $gpu% | RAM: $ramPercent% | Disk: $disk%"
+
+    Start-Sleep -Seconds 5
+
+}
+) { $gpuTempNumber = [double]$gpuTemp }
+    $cpuTempGraph = Make-Graph @([math]::Min(100, $cpuTempNumber)) "#FFFFFF" ($cpuTemp.ToString() + "&#176;") "TEMP"
+    $gpuTempGraph = Make-Graph @([math]::Min(100, $gpuTempNumber)) "#FFFFFF" ($gpuTemp.ToString() + "&#176;") "TEMP"
+
+    $shuffleIcon = '<svg viewBox="0 0 24 24"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M4 4l5 5m4 4 3 3" /></svg>'
+    $previousIcon = '<svg viewBox="0 0 24 24"><path d="M6 5v14M19 5L8 12l11 7z" /></svg>'
+    $nextIcon = '<svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l11 7-11 7z" /></svg>'
+    $repeatIcon = '<svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3" /></svg>'
+    if ($spotifyStatus -match 'PLAYING') {
+        $playIcon = '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>'
+    } else {
+        $playIcon = '<svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" /></svg>'
+    }
 
     # --------------------------------------
     # CREATE MONOCHROME DASHBOARD
