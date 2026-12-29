@@ -1,6 +1,12 @@
 # PcDashboard
 
-**System Monitoring Companion** — Turn any Android phone or tablet (Android 4.4+) into a real-time external PC monitoring display over **USB only**. No Wi-Fi, internet, Bluetooth, or local network required.
+**System Monitoring Companion**
+
+> Do you have an old device laying around in your drawer, collecting dust? Don't know what to do with it? Then this application is for you! This is a lightweight system monitoring app. It will reside under or beside your monitor as a little companion and show your system usages.
+>
+> And another feature you might love — if you are using Spotify, you can also see what track is playing and also control tracks from the system monitor itself.
+
+Turn any Android phone or tablet (Android 4.4+) into a real-time external PC monitoring display over **USB only**. No Wi-Fi, internet, Bluetooth, or local network required.
 
 ---
 
