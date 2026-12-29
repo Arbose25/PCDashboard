@@ -344,6 +344,7 @@ while ($true) {
 
     # SPOTIFY NOW PLAYING
 
+$spotifyData = $null
 try {
 
     if ($env:PCDASHBOARD_SPOTIFY_EXE -and (Test-Path $env:PCDASHBOARD_SPOTIFY_EXE)) {
@@ -495,7 +496,7 @@ td{padding:6px 8px;background:#090909;border:1px solid #303030;border-radius:6px
     Move-Item -Path $tempFile -Destination $htmlFile -Force
     & $adb -s $device push $htmlFile /sdcard/PCDashboard/index.html | Out-Null
 
-    if ($spotifyData.artwork_updated -and (Test-Path "$folder\album_art.jpg")) {
+    if ($null -ne $spotifyData -and $spotifyData.artwork_updated -and (Test-Path "$folder\album_art.jpg")) {
         & $adb -s $device push "$folder\album_art.jpg" /sdcard/PCDashboard/album_art.jpg | Out-Null
     }
 
