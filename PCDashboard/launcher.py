@@ -416,7 +416,7 @@ class DashboardApp:
 
             opened = run_capture([
                 str(self.adb), "-s", device, "shell", "am", "start",
-                "-n", "com.pcdashboard.viewer.legacy/.MainActivity"
+                "-n", "com.pcdashboard.viewer.legacy/com.pcdashboard.viewer.MainActivity"
             ], timeout=20)
             if opened.returncode != 0 or "error" in (opened.stdout + opened.stderr).lower():
                 raise RuntimeError(
@@ -437,7 +437,7 @@ class DashboardApp:
         try:
             result = run_capture([
                 str(self.adb), "-s", device, "shell", "am", "start",
-                "-n", "com.pcdashboard.viewer.legacy/.MainActivity"
+                "-n", "com.pcdashboard.viewer.legacy/com.pcdashboard.viewer.MainActivity"
             ], timeout=20)
             if result.returncode != 0:
                 messagebox.showerror("PC Dashboard", result.stderr or result.stdout)
