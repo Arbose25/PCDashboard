@@ -428,53 +428,55 @@ $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
 <!DOCTYPE html>
 <html><head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta http-equiv="refresh" content="10">
 <title>PC Dashboard</title>
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;background:#000;color:#f5f5f5;font-family:Arial,sans-serif;overflow:hidden}
-body{width:100vw;height:100vh;min-height:0;padding:8px 10px;display:flex;flex-direction:column;gap:6px;overflow:hidden}
-.header{height:28px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #252525;padding:0 2px 5px;flex-shrink:0}
-.brand{font-size:15px;font-weight:700;letter-spacing:1.2px}.meta{font-size:9px;color:#bbb}
-.grid{display:grid;gap:6px;min-height:0;min-width:0;flex:1 1 0;align-items:stretch}
-.top-grid{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr);flex:1.15 1 0}
-.three-grid{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:minmax(0,1fr);flex:1 1 0}
-.card{width:100%;height:100%;min-width:0;min-height:0;padding:6px 8px;background:#090909;border:1px solid #303030;border-radius:7px;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:7px;overflow:hidden}
-.card>svg.gauge{display:block;width:72px!important;height:72px!important;min-width:72px;max-width:72px;flex:0 0 72px}
-.card>.info{min-width:0;flex:1 1 0;overflow:hidden}
-.info{min-width:0;flex:1;overflow:hidden}
-.heading{font-size:11px;font-weight:700;margin-bottom:3px}
+body{position:relative;width:100%;height:100%;padding:0;background:#000}
+.header{position:absolute;left:10px;right:10px;top:5px;height:29px;border-bottom:1px solid #252525;padding:0 2px 5px}
+.brand{float:left;font-size:15px;font-weight:bold;letter-spacing:1px;line-height:22px}
+.meta{float:right;font-size:8px;color:#bbb;line-height:22px}
+.grid{position:absolute;left:10px;right:10px;display:block;overflow:hidden}
+.top-grid{top:39px;height:26%}
+.three-grid.row-two{top:calc(39px + 26% + 6px);height:22%}
+.three-grid.row-three{top:calc(39px + 26% + 6px + 22% + 6px);height:22%}
+.card{float:left;display:block;width:49.5%;height:100%;margin-right:0.5%;padding:6px 8px;background:#090909;border:1px solid #303030;border-radius:7px;overflow:hidden;white-space:normal}
+.three-grid .card{width:32.8%;margin-right:0.8%}
+.gauge{display:block;float:left;width:72px!important;height:72px!important;margin:0 7px 0 0}
+.info{display:block;overflow:hidden;padding-top:5px}
+.heading{font-size:11px;font-weight:bold;margin-bottom:3px}
 .sub{font-size:8px;color:#aaa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:4px}
-.value{font-size:13px;font-weight:700;margin:3px 0}
+.value{font-size:13px;font-weight:bold;margin:3px 0}
 .small{font-size:8px;color:#bbb;line-height:1.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.music{height:58px;flex-shrink:0;display:flex;align-items:center;gap:9px;padding:5px 8px;background:#090909;border:1px solid #303030;border-radius:7px}
-.album{width:44px;height:44px;object-fit:cover;border-radius:4px;flex-shrink:0}
-.music-info{min-width:0;flex:1}.music-status{font-size:7px;color:#888}
-.music-title{font-size:10px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.music{position:absolute;left:10px;right:10px;bottom:7px;height:56px;padding:5px 8px;background:#090909;border:1px solid #303030;border-radius:7px;overflow:hidden}
+.album{float:left;width:44px;height:44px;object-fit:cover;border-radius:4px;margin-right:9px}
+.music-info{float:left;width:24%;overflow:hidden;padding-top:5px}
+.music-status{font-size:7px;color:#888}.music-title{font-size:10px;font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .music-artist{font-size:8px;color:#aaa;margin-top:2px}
-.controls{font-size:12px;white-space:nowrap;letter-spacing:2px;font-family:Arial,sans-serif}
-.progress{width:25%;min-width:65px}.track{height:4px;background:#292929;border-radius:4px}
-.track i{display:block;width:0;height:100%;background:#fff}
-.times{display:flex;justify-content:space-between;font-size:7px;color:#888;margin-top:3px}
-@media(max-height:540px){body{padding:5px 7px;gap:4px}.grid{gap:4px}.card{padding:4px 6px}.gauge{width:60px;height:60px}.music{height:52px}.album{width:38px;height:38px}}
+.controls{float:left;width:35%;text-align:center;font-size:9px;letter-spacing:1px;white-space:nowrap;padding-top:17px}
+.progress{float:right;width:25%;padding-top:17px}
+.track{height:4px;background:#292929;border-radius:4px}.track i{display:block;width:0;height:100%;background:#fff}
+.times{font-size:7px;color:#888;margin-top:3px}
+@media(max-width:700px){.meta{font-size:7px}.gauge{width:60px!important;height:60px!important}.heading{font-size:10px}.small{font-size:7px}.controls{font-size:7px;letter-spacing:0}}
 </style></head><body>
 <div class="header"><div class="brand">PC DASHBOARD</div><div class="meta">USB CONNECTED &nbsp; | &nbsp; $date &nbsp; $time</div></div>
 <div class="grid top-grid">
  <section class="card">$cpuGraph<div class="info"><div class="heading">CPU</div><div class="sub">$processorNameHTML</div><div class="value">$cpu% &nbsp; · &nbsp; $cpuTemp&deg;C</div><div class="small">Processor utilization</div></div></section>
  <section class="card">$gpuGraph<div class="info"><div class="heading">GPU</div><div class="sub">$gpuNameHTML</div><div class="value">$gpu% &nbsp; · &nbsp; $gpuTemp&deg;C</div><div class="small">Graphics utilization</div></div></section>
 </div>
-<div class="grid three-grid">
+<div class="grid three-grid row-two">
  <section class="card">$ramGraph<div class="info"><div class="heading">RAM</div><div class="sub">Memory</div><div class="value">$ramPercent%</div><div class="small">$usedRAM / $([math]::Round($totalRAM,1)) GB</div></div></section>
  <section class="card">$diskGraph<div class="info"><div class="heading">DISK ACTIVITY</div><div class="sub">Physical disk</div><div class="value">$disk%</div><div class="small">System storage activity</div></div></section>
  <section class="card"><div class="info"><div class="heading">INTERFACES</div><div class="small">Download: $download MB/s</div><div class="small">Upload: $upload MB/s</div><div class="small">Uptime: $uptimeText</div></div></section>
 </div>
-<div class="grid three-grid">
+<div class="grid three-grid row-three">
  <section class="card"><div class="info"><div class="heading">CPU TEMPERATURE</div><div class="value">$cpuTemp&deg;C</div><div class="small">Processor sensor</div></div></section>
  <section class="card"><div class="info"><div class="heading">GPU TEMPERATURE</div><div class="value">$gpuTemp&deg;C</div><div class="small">Graphics sensor</div></div></section>
  <section class="card"><div class="info"><div class="heading">SYSTEM</div><div class="value">$time</div><div class="small">$date</div></div></section>
 </div>
-<div class="music"><img class="album" src="album_art.jpg" alt="Album artwork"><div class="music-info"><div class="music-status">NOW PLAYING · $spotifyStatusHTML</div><div class="music-title">$spotifyTitleHTML</div><div class="music-artist">$spotifyArtistHTML</div></div><div class="controls">SHUFFLE &nbsp; PREV &nbsp; PLAY &nbsp; NEXT &nbsp; REPEAT</div><div class="progress"><div class="track"><i></i></div><div class="times"><span>--:--</span><span>--:--</span></div></div></div>
+<div class="music"><img class="album" src="album_art.jpg" alt="Album artwork"><div class="music-info"><div class="music-status">NOW PLAYING · $spotifyStatusHTML</div><div class="music-title">$spotifyTitleHTML</div><div class="music-artist">$spotifyArtistHTML</div></div><div class="controls">SHUFFLE &nbsp; PREV &nbsp; PLAY &nbsp; NEXT &nbsp; REPEAT</div><div class="progress"><div class="track"><i></i></div><div class="times">--:-- &nbsp;&nbsp;&nbsp;&nbsp; --:--</div></div></div>
 </body></html>
 "@
 
