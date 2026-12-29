@@ -95,7 +95,8 @@ class DashboardApp:
         self.viewer_apk_legacy = ROOT / "PCDashboardViewer-Android4.4-5.apk"
         self.viewer_apk_modern = ROOT / "PCDashboardViewer-Android6plus.apk"
         self.viewer_package = "com.pcdashboard.viewer.legacy"
-        self.spotify_exe = ROOT / "spotify_nowplaying.exe"
+        self.spotify_exe_onedir = ROOT / "spotify_nowplaying" / "spotify_nowplaying.exe"
+        self.spotify_exe_legacy = ROOT / "spotify_nowplaying.exe"
         self.html_file = ROOT / "index.html"
         self.art_file = ROOT / "album_art.jpg"
         self.monitor_proc: subprocess.Popen | None = None
@@ -110,10 +111,6 @@ class DashboardApp:
         self.root.after(150, self._process_events)
         self.root.after(5000, self._scheduled_device_refresh)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
-        # One-click behavior: if an authorized Android device is already connected,
-        # start the complete PC + tablet pipeline automatically after the window appears.
-        if self.device_combo.get().strip():
-            self.root.after(1200, self.start_all)
 
     def _build_ui(self) -> None:
         style = ttk.Style()
@@ -367,8 +364,10 @@ class DashboardApp:
             env["PCDASHBOARD_ROOT"] = str(ROOT)
             env["PCDASHBOARD_ADB"] = str(self.adb)
             env["PCDASHBOARD_DEVICE"] = device
-            if self.spotify_exe.is_file():
-                env["PCDASHBOARD_SPOTIFY_EXE"] = str(self.spotify_exe)
+            if self.spotify_exe_onedir.is_file():
+                env["PCDASHBOARD_SPOTIFY_EXE"] = str(self.spotify_exe_onedir)
+            elif self.spotify_exe_legacy.is_file():
+                env["PCDASHBOARD_SPOTIFY_EXE"] = str(self.spotify_exe_legacy)
 
             powershell = shutil.which("powershell.exe")
             if not powershell:
@@ -378,6 +377,12 @@ class DashboardApp:
                 raise RuntimeError("Windows PowerShell 5.1 could not be found.")
 
             log_path = ROOT / "monitor.log"
+            # Prevent unbounded log growth across long sessions.
+            try:
+                if log_path.exists() and log_path.stat().st_size > 512 * 1024:
+                    log_path.write_text("", encoding="utf-8")
+            except OSError:
+                pass
             self.log_handle = open(log_path, "a", encoding="utf-8", errors="replace")
             before = self.html_file.stat().st_mtime if self.html_file.exists() else 0
             self.monitor_proc = subprocess.Popen(
@@ -454,6 +459,19 @@ class DashboardApp:
             messagebox.showinfo("PC Dashboard", "No Android device selected.")
             return
         try:
+            if not self.running:
+                sdk_result = run_capture([
+                    str(self.adb), "-s", device, "shell", "getprop", "ro.build.version.sdk"
+                ], timeout=10)
+                try:
+                    android_api = int(sdk_result.stdout.strip())
+                except (ValueError, AttributeError):
+                    android_api = 19
+                self.viewer_package = (
+                    "com.pcdashboard.viewer.modern"
+                    if android_api >= 23
+                    else "com.pcdashboard.viewer.legacy"
+                )
             result = run_capture([
                 str(self.adb), "-s", device, "shell", "am", "start",
                 "-n", self.viewer_package + "/com.pcdashboard.viewer.MainActivity"
@@ -471,7 +489,14 @@ class DashboardApp:
 
     def stop_processes(self) -> None:
         if self.monitor_proc and self.monitor_proc.poll() is None:
-            self.monitor_proc.terminate()
+            # Terminate the full process tree so persistent helper children (e.g. Spotify) also exit.
+            if os.name == "nt":
+                try:
+                    run_capture(["taskkill", "/T", "/F", "/PID", str(self.monitor_proc.pid)], timeout=8)
+                except Exception:
+                    self.monitor_proc.terminate()
+            else:
+                self.monitor_proc.terminate()
             try:
                 self.monitor_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:

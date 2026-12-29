@@ -125,8 +125,8 @@ jobs:
       - name: Build Spotify helper
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --console --name spotify_nowplaying --collect-all winsdk "PCDashboard\spotify_nowplaying.py"
-          Copy-Item "dist\spotify_nowplaying.exe" "dist\PCDashboard\spotify_nowplaying.exe"
+          python -m PyInstaller --noconfirm --clean --onedir --console --name spotify_nowplaying --collect-all winsdk "PCDashboard\spotify_nowplaying.py"
+          Copy-Item "dist\spotify_nowplaying" "dist\PCDashboard\spotify_nowplaying" -Recurse -Force
 
       - name: Build Windows launcher
         shell: pwsh
@@ -142,8 +142,8 @@ jobs:
 
           This version uses a companion Android WebView APK. It does not require Wi-Fi, internet, Bluetooth, or LAN.
           Connect Android by USB, enable USB debugging, accept the RSA authorization prompt, then launch PCDashboard.exe.
-          The Windows launcher installs PCDashboardViewer.apk over ADB and starts it. Dashboard HTML and artwork are transferred over USB.
-          Keep the complete folder together. The viewer targets Android 4.4 (API 19) and later.
+          The Windows launcher selects and installs the matching Android viewer APK over ADB (Android 4.4-5.x legacy or Android 6+ modern) and starts it. Dashboard HTML and artwork are transferred over USB.
+          Keep the complete folder together, including the spotify_nowplaying directory.
           Use the installer or portable ZIP. The Android viewer APK is installed automatically by the Windows launcher.
           '@ | Set-Content "dist\PCDashboard\README-FIRST.txt" -Encoding UTF8
 

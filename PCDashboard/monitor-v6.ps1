@@ -1,35 +1,33 @@
 
 # ==========================================
-# PC DASHBOARD V4 - MONOCHROME
-# Huawei T1-701us | Android 4.4.2
-# Windows 11 | USB ADB
+# PC DASHBOARD V2 - MONOCHROME
+# Huawei T1-701us | Android 4.4.2+
+# Windows 11 | USB ADB ONLY
 # ==========================================
 
 $adb = if ($env:PCDASHBOARD_ADB) { $env:PCDASHBOARD_ADB } else { Join-Path $PSScriptRoot "platform-tools\adb.exe" }
 $folder = if ($env:PCDASHBOARD_ROOT) { $env:PCDASHBOARD_ROOT } else { $PSScriptRoot }
 $htmlFile = Join-Path $folder "index.html"
 $tempFile = Join-Path $folder ("index." + $PID + ".tmp.html")
+$artworkFile = Join-Path $folder "album_art.jpg"
+$spotifyScript = Join-Path $folder "spotify_nowplaying.py"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$invCulture = [System.Globalization.CultureInfo]::InvariantCulture
+$pollIntervalMs = 5000
 
 $device = $env:PCDASHBOARD_DEVICE
-
-#Spotify Integration
-$spotifyScript = Join-Path $folder "spotify_nowplaying.py"
 
 $spotifyTitle = "Nothing playing"
 $spotifyArtist = "Open Spotify to start"
 $spotifyAlbum = ""
 $spotifyStatus = "NO MUSIC"
 
-# 60 samples of historical data
-$cpuHistory = @()
-$gpuHistory = @()
-
 # ------------------------------------------
 # CHECK ADB
 # ------------------------------------------
 
 Write-Host "=================================="
-Write-Host "     PC DASHBOARD V4"
+Write-Host "     PC DASHBOARD V2"
 Write-Host "        MONOCHROME"
 Write-Host "=================================="
 
@@ -51,9 +49,7 @@ if ([string]::IsNullOrWhiteSpace($device)) {
 }
 
 $state = & $adb -s $device get-state 2>&1
-$result = $LASTEXITCODE
-
-if ($result -ne 0 -or "$state".Trim() -ne "device") {
+if ($LASTEXITCODE -ne 0 -or "$state".Trim() -ne "device") {
     Write-Host "Android device not ready or authorization is pending."
     Write-Host $state
     exit 1
@@ -61,73 +57,299 @@ if ($result -ne 0 -or "$state".Trim() -ne "device") {
 
 & $adb -s $device shell mkdir -p /sdcard/PCDashboard | Out-Null
 
-Write-Host "Huawei tablet connected!"
-Write-Host "Starting V4 monitoring..."
+Write-Host "Android device connected: $device"
+Write-Host "Starting monitoring (5s interval)..."
 Write-Host "Press CTRL+C to stop."
 
 # ------------------------------------------
-# COUNTER FUNCTION
+# LOW-OVERHEAD MEMORY READER (NO WMI)
 # ------------------------------------------
 
-function Get-CounterValue($path) {
+$nativeMemReady = $false
+try {
+    if (-not ("PCDashboard.NativeMemory" -as [type])) {
+        Add-Type -Namespace "PCDashboard" -Name "NativeMemory" -MemberDefinition @"
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+public class MEMORYSTATUSEX {
+    public uint dwLength;
+    public uint dwMemoryLoad;
+    public ulong ullTotalPhys;
+    public ulong ullAvailPhys;
+    public ulong ullTotalPageFile;
+    public ulong ullAvailPageFile;
+    public ulong ullTotalVirtual;
+    public ulong ullAvailVirtual;
+    public ulong ullAvailExtendedVirtual;
+    public MEMORYSTATUSEX() { this.dwLength = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(MEMORYSTATUSEX)); }
+}
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto, SetLastError = true)]
+[return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+public static extern bool GlobalMemoryStatusEx([System.Runtime.InteropServices.In, System.Runtime.InteropServices.Out] MEMORYSTATUSEX lpBuffer);
+"@ -ErrorAction Stop
+    }
+    $nativeMemReady = $true
+}
+catch {
+    $nativeMemReady = $false
+}
 
+function Get-MemoryStats {
+    if ($nativeMemReady) {
+        try {
+            $status = New-Object PCDashboard.NativeMemory+MEMORYSTATUSEX
+            if ([PCDashboard.NativeMemory]::GlobalMemoryStatusEx($status) -and $status.ullTotalPhys -gt 0) {
+                $totalGB = $status.ullTotalPhys / 1GB
+                $availGB = $status.ullAvailPhys / 1GB
+                $usedGB = [math]::Round([math]::Max(0, $totalGB - $availGB), 1)
+                $totalRounded = [math]::Round($totalGB, 1)
+                $pct = [math]::Round([math]::Max(0, [math]::Min(100, (($totalGB - $availGB) / $totalGB) * 100)), 1)
+                return @{ TotalGB = $totalRounded; UsedGB = $usedGB; Percent = $pct }
+            }
+        }
+        catch {}
+    }
     try {
-        $result = Get-Counter -Counter $path -ErrorAction Stop
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $totalGB = $os.TotalVisibleMemorySize / 1MB
+        $freeGB = $os.FreePhysicalMemory / 1MB
+        $usedGB = [math]::Round([math]::Max(0, $totalGB - $freeGB), 1)
+        $pct = [math]::Round(($usedGB / $totalGB) * 100, 1)
+        return @{ TotalGB = [math]::Round($totalGB, 1); UsedGB = $usedGB; Percent = $pct }
+    }
+    catch {
+        return @{ TotalGB = 0; UsedGB = 0; Percent = 0 }
+    }
+}
 
-        $value = $result.CounterSamples[0].CookedValue
+# ------------------------------------------
+# PERSISTENT PERFORMANCE COUNTERS
+# ------------------------------------------
 
-        return [math]::Round(
-            [math]::Max(0, [math]::Min(100, $value)), 1
-        )
+$cpuCounter = $null
+$diskCounter = $null
+try {
+    $cpuCounter = New-Object System.Diagnostics.PerformanceCounter("Processor", "% Processor Time", "_Total", $true)
+    $null = $cpuCounter.NextValue()
+}
+catch { $cpuCounter = $null }
+
+try {
+    $diskCounter = New-Object System.Diagnostics.PerformanceCounter("PhysicalDisk", "% Disk Time", "_Total", $true)
+    $null = $diskCounter.NextValue()
+}
+catch { $diskCounter = $null }
+
+function Clamp-Percent($value) {
+    return [math]::Round([math]::Max(0, [math]::Min(100, [double]$value)), 1)
+}
+
+function Read-Counter($counter, $fallbackPath) {
+    if ($null -ne $counter) {
+        try {
+            return Clamp-Percent $counter.NextValue()
+        }
+        catch {}
+    }
+    try {
+        $sample = Get-Counter -Counter $fallbackPath -ErrorAction Stop
+        return Clamp-Percent $sample.CounterSamples[0].CookedValue
     }
     catch {
         return 0
     }
 }
 
+function Get-NetworkTotals {
+    try {
+        [int64]$rx = 0
+        [int64]$tx = 0
+        $interfaces = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()
+        foreach ($nic in $interfaces) {
+            if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+            $type = $nic.NetworkInterfaceType
+            if ($type -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback -or
+                $type -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Tunnel) { continue }
+            $stats = $nic.GetIPStatistics()
+            if ($stats.BytesReceived -ge 0) { $rx += [int64]$stats.BytesReceived }
+            if ($stats.BytesSent -ge 0) { $tx += [int64]$stats.BytesSent }
+        }
+        return @{ Received = $rx; Sent = $tx }
+    }
+    catch {
+        try {
+            $network = Get-NetAdapterStatistics -ErrorAction Stop | Where-Object { $_.Name -and $_.ReceivedBytes -ge 0 }
+            $rx = [int64](($network | Measure-Object ReceivedBytes -Sum).Sum)
+            $tx = [int64](($network | Measure-Object SentBytes -Sum).Sum)
+            return @{ Received = $rx; Sent = $tx }
+        }
+        catch {
+            return $null
+        }
+    }
+}
+
 # ------------------------------------------
-# GRAPH GENERATOR
+# PERSISTENT SPOTIFY HELPER (--serve)
 # ------------------------------------------
 
-function Make-Graph($history, $color, $displayText = $null, $caption = "") {
+$spotifyProc = $null
+$spotifyNextRetry = [DateTime]::MinValue
 
-    if ($history.Count -eq 0) { $history = @(0) }
-    $latest = [math]::Max(0, [math]::Min(100, [double]$history[-1]))
-    $circumference = 2 * [math]::PI * 38
+function Resolve-SpotifyCommand {
+    $candidates = @()
+    if ($env:PCDASHBOARD_SPOTIFY_EXE) { $candidates += $env:PCDASHBOARD_SPOTIFY_EXE }
+    $candidates += (Join-Path $folder "spotify_nowplaying\spotify_nowplaying.exe")
+    $candidates += (Join-Path $folder "spotify_nowplaying.exe")
+
+    foreach ($exe in $candidates) {
+        if ($exe -and (Test-Path $exe)) {
+            return @{ File = $exe; Args = "--serve" }
+        }
+    }
+
+    if ((Test-Path $spotifyScript) -and (Get-Command py -ErrorAction SilentlyContinue)) {
+        return @{ File = (Get-Command py).Source; Args = "-3 `"$spotifyScript`" --serve" }
+    }
+    if ((Test-Path $spotifyScript) -and (Get-Command python -ErrorAction SilentlyContinue)) {
+        return @{ File = (Get-Command python).Source; Args = "`"$spotifyScript`" --serve" }
+    }
+    return $null
+}
+
+function Stop-SpotifyHelper {
+    if ($null -ne $script:spotifyProc) {
+        try {
+            if (-not $script:spotifyProc.HasExited) {
+                try {
+                    $script:spotifyProc.StandardInput.WriteLine("quit")
+                    $script:spotifyProc.StandardInput.Flush()
+                    $script:spotifyProc.StandardInput.Close()
+                }
+                catch {}
+                if (-not $script:spotifyProc.WaitForExit(1500)) {
+                    $script:spotifyProc.Kill()
+                }
+            }
+        }
+        catch {}
+        try { $script:spotifyProc.Dispose() } catch {}
+        $script:spotifyProc = $null
+    }
+}
+
+function Start-SpotifyHelper {
+    Stop-SpotifyHelper
+    $cmd = Resolve-SpotifyCommand
+    if ($null -eq $cmd) { return $false }
+
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $cmd.File
+        $psi.Arguments = $cmd.Args
+        $psi.WorkingDirectory = $folder
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        if ($proc.Start()) {
+            # Drain stderr asynchronously to prevent pipe-buffer deadlocks.
+            $proc.BeginErrorReadLine()
+            $script:spotifyProc = $proc
+            return $true
+        }
+    }
+    catch {
+        Write-Host "Spotify helper launch failed: $($_.Exception.Message)"
+    }
+    return $false
+}
+
+function Invoke-SpotifyPoll {
+    $now = Get-Date
+    if ($null -eq $script:spotifyProc -or $script:spotifyProc.HasExited) {
+        if ($now -lt $script:spotifyNextRetry) { return $null }
+        if (-not (Start-SpotifyHelper)) {
+            $script:spotifyNextRetry = $now.AddSeconds(15)
+            return $null
+        }
+    }
+
+    try {
+        $script:spotifyProc.StandardInput.WriteLine("poll")
+        $script:spotifyProc.StandardInput.Flush()
+        $readTask = $script:spotifyProc.StandardOutput.ReadLineAsync()
+        if (-not $readTask.Wait(4000)) {
+            Write-Host "Spotify helper timed out; restarting."
+            Stop-SpotifyHelper
+            $script:spotifyNextRetry = (Get-Date).AddSeconds(10)
+            return $null
+        }
+        $line = $readTask.Result
+        if ([string]::IsNullOrWhiteSpace($line)) {
+            Stop-SpotifyHelper
+            $script:spotifyNextRetry = (Get-Date).AddSeconds(10)
+            return $null
+        }
+        return ($line | ConvertFrom-Json -ErrorAction Stop)
+    }
+    catch {
+        Stop-SpotifyHelper
+        $script:spotifyNextRetry = (Get-Date).AddSeconds(10)
+        return $null
+    }
+}
+
+# ------------------------------------------
+# CIRCULAR GAUGE GENERATOR
+# ------------------------------------------
+
+function Make-Graph($value, $color = "#FFFFFF", $displayText = $null) {
+    $latest = [math]::Max(0, [math]::Min(100, [double]$value))
+    $radius = 48
+    $circumference = 2 * [math]::PI * $radius
     $dash = [math]::Round($circumference * $latest / 100, 2)
-    $gap = [math]::Round($circumference - $dash, 2)
-    if ([string]::IsNullOrWhiteSpace($displayText)) { $displayText = ([math]::Round($latest, 0).ToString() + "%") }
+    $gap = [math]::Round([math]::Max(0, $circumference - $dash), 2)
+    $dashStr = $dash.ToString($invCulture)
+    $gapStr = $gap.ToString($invCulture)
 
-    $svg = @"
-<svg class="gauge" viewBox="0 0 120 120" width="76" height="76"
-     xmlns="http://www.w3.org/2000/svg" role="img">
-  <circle cx="60" cy="60" r="38" fill="none" stroke="#292929" stroke-width="7"/>
-  <circle cx="60" cy="60" r="38" fill="none" stroke="$color" stroke-width="7"
-          stroke-linecap="round" stroke-dasharray="$dash $gap"
-          transform="rotate(-90 60 60)"/>
-  <text x="60" y="57" text-anchor="middle" fill="#FFFFFF" font-size="23"
-        font-family="Arial" font-weight="bold">$displayText</text>
+    if ([string]::IsNullOrWhiteSpace($displayText)) {
+        $displayText = ([math]::Round($latest, 0).ToString($invCulture) + "%")
+    }
+
+    $visibleText = $displayText -replace '&#\d+;', 'X'
+    if ($visibleText.Length -ge 4) {
+        $fontSize = 24
+        $textY = 69
+    }
+    else {
+        $fontSize = 29
+        $textY = 70
+    }
+
+    $progressArc = ""
+    if ($dash -gt 0.25) {
+        $progressArc = "  <circle cx=`"60`" cy=`"60`" r=`"$radius`" fill=`"none`" stroke=`"$color`" stroke-width=`"9`" stroke-linecap=`"round`" stroke-dasharray=`"$dashStr $gapStr`" transform=`"rotate(-90 60 60)`"/>`n"
+    }
+
+    return @"
+<svg class="gauge" viewBox="0 0 120 120" width="82" height="82" xmlns="http://www.w3.org/2000/svg" role="img">
+  <circle cx="60" cy="60" r="$radius" fill="none" stroke="#292929" stroke-width="9"/>
+$progressArc  <text x="60" y="$textY" text-anchor="middle" fill="#FFFFFF" font-size="$fontSize" font-family="Arial, sans-serif" font-weight="bold">$displayText</text>
 </svg>
 "@
-    return $svg
 }
 
 # ------------------------------------------
 # LIBREHARDWAREMONITOR TEMPERATURES
 # ------------------------------------------
 
-function Find-LHMSensor($nodes, $sensorId) {
-    foreach ($node in $nodes) {
-        if ($sensorId -and $node.SensorId -eq $sensorId) { return $node }
-        if ($node.Children) {
-            $found = Find-LHMSensor $node.Children $sensorId
-            if ($null -ne $found) { return $found }
-        }
-    }
-    return $null
-}
-
 function Find-LHMHardwareTemperature($nodes, $hardwarePattern, $sensorPattern, $insideHardware = $false) {
+    if ($null -eq $nodes) { return $null }
     foreach ($node in $nodes) {
         $hardwareFound = $insideHardware
         if ([string]$node.Text -match $hardwarePattern) {
@@ -148,22 +370,30 @@ function Find-LHMHardwareTemperature($nodes, $hardwarePattern, $sensorPattern, $
 }
 
 function Get-Temperature($kind, $data) {
+    if ($null -eq $data) { return "N/A" }
     try {
         $sensor = $null
-
         if ($kind -eq "GPU") {
-            # Search only inside a graphics-adapter hardware node.
-            $sensor = Find-LHMHardwareTemperature $data "NVIDIA|GeForce|RTX|GTX|Radeon|Intel Arc|GPU" "GPU Core|GPU Temperature|Core"
+            $hwPattern = "NVIDIA|GeForce|RTX|GTX|Radeon|Intel Arc|GPU"
+            $patterns = @("GPU Core", "GPU Temperature|Core")
         }
         elseif ($kind -eq "CPU") {
-            # Search only inside a CPU hardware node, preferring package temperatures.
-            $sensor = Find-LHMHardwareTemperature $data "AMD Ryzen|AMD CPU|Intel Core|Intel CPU|CPU" "Package|Tctl/Tdie|Die|Core"
+            $hwPattern = "AMD Ryzen|AMD CPU|Intel Core|Intel CPU|CPU"
+            $patterns = @("Tctl/Tdie|CPU Package|Package", "CCD|Die", "Core")
+        }
+        else {
+            return "N/A"
+        }
+
+        foreach ($pattern in $patterns) {
+            $sensor = Find-LHMHardwareTemperature $data $hwPattern $pattern
+            if ($null -ne $sensor) { break }
         }
 
         if ($null -ne $sensor) {
             $number = [regex]::Match([string]$sensor.Value, '-?\d+(\.\d+)?')
             if ($number.Success) {
-                return [math]::Round([double]::Parse($number.Value, [Globalization.CultureInfo]::InvariantCulture), 0)
+                return [math]::Round([double]::Parse($number.Value, $invCulture), 0)
             }
         }
     }
@@ -174,16 +404,21 @@ function Get-Temperature($kind, $data) {
 }
 
 # ------------------------------------------
-# MAIN MONITORING LOOP
+# DETECT HARDWARE NAMES & BOOT TIME ONCE
 # ------------------------------------------
 
-# DETECT HARDWARE NAMES FOR THIS PC
 $processorName = "Processor information unavailable"
 $gpuName = "Graphics adapter unavailable"
+$bootTime = Get-Date
 
 try {
-    $processor = Get-CimInstance Win32_Processor -ErrorAction Stop |
-        Select-Object -First 1
+    $osBoot = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+    if ($osBoot.LastBootUpTime) { $bootTime = $osBoot.LastBootUpTime }
+}
+catch {}
+
+try {
+    $processor = Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1
     if ($processor.Name) {
         $processorName = ([string]$processor.Name).Trim() -replace '\s+Processor\s*$', ''
     }
@@ -213,293 +448,254 @@ catch {}
 $processorNameHTML = [System.Net.WebUtility]::HtmlEncode($processorName)
 $gpuNameHTML = [System.Net.WebUtility]::HtmlEncode($gpuName)
 
+$shuffleIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M4 4l5 5m4 4 3 3"/></svg>'
+$previousIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 5v14M19 5L8 12l11 7z"/></svg>'
+$nextIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 5v14M5 5l11 7-11 7z"/></svg>'
+$repeatIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3"/></svg>'
+$pauseIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>'
+$playArrowIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>'
+
+# ------------------------------------------
+# MAIN MONITORING LOOP
+# ------------------------------------------
+
 $previousNetwork = $null
-$previousTime = Get-Date
+$netStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+$cycleStopwatch = New-Object System.Diagnostics.Stopwatch
+$cycleCount = 0
 
-while ($true) {
+try {
+    while ($true) {
+        $cycleStopwatch.Restart()
+        $cycleCount++
 
-    # CPU USAGE
-    $cpu = Get-CounterValue '\Processor(_Total)\% Processor Time'
+        # CPU, DISK & RAM (zero WMI in steady state)
+        $cpu = Read-Counter $cpuCounter '\Processor(_Total)\% Processor Time'
+        $disk = Read-Counter $diskCounter '\PhysicalDisk(_Total)\% Disk Time'
+        $mem = Get-MemoryStats
+        $ramPercent = $mem.Percent
+        $usedRAM = $mem.UsedGB
+        $totalRAM = $mem.TotalGB
 
-    # RAM USAGE
-    $os = Get-CimInstance Win32_OperatingSystem
-
-    $totalRAM = $os.TotalVisibleMemorySize / 1MB
-    $freeRAM = $os.FreePhysicalMemory / 1MB
-
-    $usedRAM = [math]::Round(
-        $totalRAM - $freeRAM, 1
-    )
-
-    $ramPercent = [math]::Round(
-        ($usedRAM / $totalRAM) * 100, 1
-    )
-
-    # GPU USAGE
-    $gpu = 0
-
-    try {
-
-        $gpuResult = Get-Counter `
-            '\GPU Engine(*)\Utilization Percentage' `
-            -ErrorAction Stop
-
-        if ($gpuResult.CounterSamples.Count -gt 0) {
-
-            $gpuValue = (
-                $gpuResult.CounterSamples |
-                Measure-Object -Property CookedValue -Maximum
-            ).Maximum
-
-            $gpu = [math]::Round(
-                [math]::Max(0, [math]::Min(100, $gpuValue)), 1
-            )
-        }
-    }
-    catch {
+        # GPU USAGE (dynamic across Intel Arc / AMD / NVIDIA)
         $gpu = 0
-    }
-
-    # DISK ACTIVITY
-    $disk = Get-CounterValue '\PhysicalDisk(_Total)\% Disk Time'
-
-    # Read LibreHardwareMonitor once per cycle and reuse its sensor snapshot.
-    $lhmSnapshot = $null
-    try {
-        $lhmSnapshot = Invoke-RestMethod -Uri "http://127.0.0.1:8085/data.json" -TimeoutSec 2 -ErrorAction Stop
-    } catch {}
-    $cpuTemp = Get-Temperature "CPU" $lhmSnapshot
-    $gpuTemp = Get-Temperature "GPU" $lhmSnapshot
-    Write-Host "CPU Temperature: $cpuTemp"
-    Write-Host "GPU Temperature: $gpuTemp"
-
-    # NETWORK SPEED
-    $download = 0
-    $upload = 0
-
-    try {
-
-        $network = Get-NetAdapterStatistics `
-            -ErrorAction Stop |
-            Where-Object {
-                $_.Name -and $_.ReceivedBytes -ge 0
-            }
-
-        $received = ($network |
-            Measure-Object ReceivedBytes -Sum).Sum
-
-        $sent = ($network |
-            Measure-Object SentBytes -Sum).Sum
-
-        $currentTime = Get-Date
-
-        if ($null -ne $previousNetwork) {
-
-            $seconds = (
-                $currentTime - $previousTime
-            ).TotalSeconds
-
-            if ($seconds -gt 0) {
-
-                $download = [math]::Round(
-                    [math]::Max(
-                        0,
-                        ($received - $previousNetwork.Received) /
-                        $seconds / 1048576
-                    ), 2
-                )
-
-                $upload = [math]::Round(
-                    [math]::Max(
-                        0,
-                        ($sent - $previousNetwork.Sent) /
-                        $seconds / 1048576
-                    ), 2
-                )
+        try {
+            $gpuResult = Get-Counter '\GPU Engine(*)\Utilization Percentage' -ErrorAction Stop
+            if ($gpuResult.CounterSamples.Count -gt 0) {
+                $gpuMax = 0.0
+                foreach ($sample in $gpuResult.CounterSamples) {
+                    if ($sample.CookedValue -gt $gpuMax) { $gpuMax = $sample.CookedValue }
+                }
+                $gpu = Clamp-Percent $gpuMax
             }
         }
-
-        $previousNetwork = @{
-            Received = $received
-            Sent = $sent
+        catch {
+            $gpu = 0
         }
 
-        $previousTime = $currentTime
-    }
-    catch {
+        # TEMPERATURES (single LibreHardwareMonitor JSON snapshot per cycle)
+        $lhmSnapshot = $null
+        try {
+            $lhmSnapshot = Invoke-RestMethod -Uri "http://127.0.0.1:8085/data.json" -TimeoutSec 2 -ErrorAction Stop
+        }
+        catch {}
+        $cpuTemp = Get-Temperature "CPU" $lhmSnapshot
+        $gpuTemp = Get-Temperature "GPU" $lhmSnapshot
+
+        # NETWORK SPEED (zero WMI via NetworkInterface)
         $download = 0
         $upload = 0
-    }
+        $netTotals = Get-NetworkTotals
+        $elapsedNetSec = $netStopwatch.Elapsed.TotalSeconds
+        $netStopwatch.Restart()
+        if ($null -ne $netTotals) {
+            if ($null -ne $previousNetwork -and $elapsedNetSec -gt 0.1) {
+                $download = [math]::Round([math]::Max(0, ($netTotals.Received - $previousNetwork.Received) / $elapsedNetSec / 1048576), 2)
+                $upload = [math]::Round([math]::Max(0, ($netTotals.Sent - $previousNetwork.Sent) / $elapsedNetSec / 1048576), 2)
+            }
+            $previousNetwork = $netTotals
+        }
 
-    # SYSTEM UPTIME
-    $bootTime = $os.LastBootUpTime
-    $uptime = (Get-Date) - $bootTime
+        # UPTIME & CLOCK
+        $now = Get-Date
+        $uptime = $now - $bootTime
+        $uptimeText = "{0}D {1}H {2}M" -f $uptime.Days, $uptime.Hours, $uptime.Minutes
+        $time = $now.ToString("hh:mm:ss tt")
+        $date = $now.ToString("ddd, dd MMM yyyy")
 
-    $uptimeText = "{0}D {1}H {2}M" -f `
-        $uptime.Days, $uptime.Hours, $uptime.Minutes
+        # SPOTIFY NOW PLAYING (persistent helper, zero repeated EXE extraction)
+        $spotifyData = Invoke-SpotifyPoll
+        if ($null -ne $spotifyData) {
+            if ($spotifyData.available) {
+                $spotifyTitle = [string]$spotifyData.title
+                $spotifyArtist = [string]$spotifyData.artist
+                $spotifyAlbum = [string]$spotifyData.album
+                $spotifyStatus = [string]$spotifyData.status
+            }
+            else {
+                $spotifyTitle = "Nothing playing"
+                $spotifyArtist = "Spotify not active"
+                $spotifyAlbum = ""
+                $spotifyStatus = "NO MUSIC"
+            }
+        }
+        elseif ($null -eq $script:spotifyProc) {
+            $spotifyTitle = "Spotify unavailable"
+            $spotifyArtist = "Open Spotify or check setup"
+            $spotifyAlbum = ""
+            $spotifyStatus = "OFFLINE"
+        }
 
-    # DATE AND TIME
-    $time = Get-Date -Format "hh:mm:ss tt"
-    $date = Get-Date -Format "ddd, dd MMM yyyy"
+        $spotifyTitleHTML = [System.Net.WebUtility]::HtmlEncode($spotifyTitle)
+        $spotifyArtistHTML = [System.Net.WebUtility]::HtmlEncode($spotifyArtist)
+        $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
 
+        # GAUGES
+        $cpuGraph = Make-Graph $cpu "#FFFFFF"
+        $gpuGraph = Make-Graph $gpu "#FFFFFF"
+        $ramGraph = Make-Graph $ramPercent "#FFFFFF"
+        $diskGraph = Make-Graph $disk "#FFFFFF"
 
-    # SPOTIFY NOW PLAYING
+        $cpuTempNumber = 0.0
+        $gpuTempNumber = 0.0
+        $cpuTempValid = [double]::TryParse([string]$cpuTemp, [System.Globalization.NumberStyles]::Float, $invCulture, [ref]$cpuTempNumber)
+        $gpuTempValid = [double]::TryParse([string]$gpuTemp, [System.Globalization.NumberStyles]::Float, $invCulture, [ref]$gpuTempNumber)
 
-$spotifyData = $null
-try {
+        if ($cpuTempValid) {
+            $cpuTempGaugeText = $cpuTempNumber.ToString($invCulture) + "&#176;"
+            $cpuTempDisplay = $cpuTempGaugeText + "C"
+            $cpuTempGraph = Make-Graph $cpuTempNumber "#FFFFFF" $cpuTempGaugeText
+        }
+        else {
+            $cpuTempDisplay = "N/A"
+            $cpuTempGraph = Make-Graph 0 "#FFFFFF" "N/A"
+        }
 
-    if ($env:PCDASHBOARD_SPOTIFY_EXE -and (Test-Path $env:PCDASHBOARD_SPOTIFY_EXE)) {
-        $spotifyRaw = & $env:PCDASHBOARD_SPOTIFY_EXE 2>$null
-    }
-    elseif (Get-Command py -ErrorAction SilentlyContinue) {
-        $spotifyRaw = & py -3 $spotifyScript 2>$null
-    }
-    else {
-        throw "Spotify helper is unavailable"
-    }
+        if ($gpuTempValid) {
+            $gpuTempGaugeText = $gpuTempNumber.ToString($invCulture) + "&#176;"
+            $gpuTempDisplay = $gpuTempGaugeText + "C"
+            $gpuTempGraph = Make-Graph $gpuTempNumber "#FFFFFF" $gpuTempGaugeText
+        }
+        else {
+            $gpuTempDisplay = "N/A"
+            $gpuTempGraph = Make-Graph 0 "#FFFFFF" "N/A"
+        }
 
-    $spotifyData = ($spotifyRaw -join "`n") |
-        ConvertFrom-Json -ErrorAction Stop
+        if ($spotifyStatus -match 'PLAYING') {
+            $playIcon = $pauseIcon
+        }
+        else {
+            $playIcon = $playArrowIcon
+        }
 
-    if ($spotifyData.available) {
+        $dlText = $download.ToString("0.00", $invCulture)
+        $ulText = $upload.ToString("0.00", $invCulture)
+        $cpuText = $cpu.ToString("0.0", $invCulture)
+        $gpuText = $gpu.ToString("0.0", $invCulture)
+        $ramText = $ramPercent.ToString("0.0", $invCulture)
+        $diskText = $disk.ToString("0.0", $invCulture)
+        $usedRamText = $usedRAM.ToString("0.0", $invCulture)
+        $totalRamText = $totalRAM.ToString("0.0", $invCulture)
 
-        $spotifyTitle = [string]$spotifyData.title
-        $spotifyArtist = [string]$spotifyData.artist
-        $spotifyAlbum = [string]$spotifyData.album
-        $spotifyStatus = [string]$spotifyData.status
+        # --------------------------------------
+        # BUILD ANDROID 4.4-COMPATIBLE HTML
+        # --------------------------------------
 
-    }
-    else {
-
-        $spotifyTitle = "Nothing playing"
-        $spotifyArtist = "Spotify not active"
-        $spotifyAlbum = ""
-        $spotifyStatus = "NO MUSIC"
-
-    }
-
-}
-catch {
-
-    $spotifyTitle = "Spotify unavailable"
-    $spotifyArtist = "Check Python setup"
-    $spotifyAlbum = ""
-    $spotifyStatus = "OFFLINE"
-
-}
-
-# Protect HTML from special characters
-$spotifyTitleHTML = [System.Net.WebUtility]::HtmlEncode($spotifyTitle)
-$spotifyArtistHTML = [System.Net.WebUtility]::HtmlEncode($spotifyArtist)
-$spotifyAlbumHTML = [System.Net.WebUtility]::HtmlEncode($spotifyAlbum)
-$spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
-
-    # --------------------------------------
-    # --------------------------------------
-    # UPDATE GRAPH HISTORY
-    # --------------------------------------
-
-    $cpuHistory += $cpu
-    $gpuHistory += $gpu
-    if ($cpuHistory.Count -gt 60) { $cpuHistory = @($cpuHistory | Select-Object -Last 60) }
-    if ($gpuHistory.Count -gt 60) { $gpuHistory = @($gpuHistory | Select-Object -Last 60) }
-
-    $cpuGraph = Make-Graph $cpuHistory "#FFFFFF"
-    $gpuGraph = Make-Graph $gpuHistory "#FFFFFF"
-    $ramGraph = Make-Graph @($ramPercent) "#FFFFFF"
-    $diskGraph = Make-Graph @($disk) "#FFFFFF"
-
-    $cpuTempNumber = 0.0
-    $gpuTempNumber = 0.0
-    $cpuTempValid = [double]::TryParse([string]$cpuTemp, [ref]$cpuTempNumber)
-    $gpuTempValid = [double]::TryParse([string]$gpuTemp, [ref]$gpuTempNumber)
-    $cpuTempLabel = "N/A"
-    $gpuTempLabel = "N/A"
-    if ($cpuTempValid) { $cpuTempLabel = $cpuTempNumber.ToString() + "&#176;" }
-    if ($gpuTempValid) { $gpuTempLabel = $gpuTempNumber.ToString() + "&#176;" }
-    $cpuTempGraph = Make-Graph @([math]::Min(100, $cpuTempNumber)) "#FFFFFF" $cpuTempLabel ""
-    $gpuTempGraph = Make-Graph @([math]::Min(100, $gpuTempNumber)) "#FFFFFF" $gpuTempLabel ""
-
-    $shuffleIcon = '<svg viewBox="0 0 24 24"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M4 4l5 5m4 4 3 3" /></svg>'
-    $previousIcon = '<svg viewBox="0 0 24 24"><path d="M6 5v14M19 5L8 12l11 7z" /></svg>'
-    $nextIcon = '<svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l11 7-11 7z" /></svg>'
-    $repeatIcon = '<svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3" /></svg>'
-    if ($spotifyStatus -match 'PLAYING') {
-        $playIcon = '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>'
-    } else {
-        $playIcon = '<svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" /></svg>'
-    }
-
-    # --------------------------------------
-    # BUILD THE TABLE-BASED DASHBOARD
-    # --------------------------------------
-
-    $html = @"
+        $html = @"
 <!DOCTYPE html>
 <html><head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>PC Dashboard</title>
 <style>
-html,body{margin:0;padding:0;width:100%;height:100%;background:#000;color:#f5f5f5;font-family:Arial,sans-serif;overflow:hidden}
-body{padding:6px 9px}
-table{border-collapse:separate;border-spacing:5px 4px;table-layout:fixed;width:100%;height:100%}
-td{padding:6px 8px;background:#090909;border:1px solid #303030;border-radius:6px;vertical-align:middle;overflow:hidden}
-.header{height:30px;background:#000;border:0;padding:0 2px}
-.brand{font-size:18px;font-weight:bold;letter-spacing:1px}
-.meta{font-size:10px;color:#aaa;text-align:right}
-.gauge{width:78px;height:78px;vertical-align:middle}
-.metric{display:inline-block;vertical-align:middle;width:calc(100% - 86px);overflow:hidden}
-.heading{font-size:16px;font-weight:bold;margin-bottom:4px}
-.sub{font-size:12px;color:#aaa;white-space:nowrap;overflow:hidden}
-.value{font-size:19px;font-weight:bold;margin:4px 0}
-.small{font-size:12px;color:#bbb;line-height:1.5}
-.music{height:58px;padding:4px 7px}
-.album{width:48px;height:48px;vertical-align:middle;object-fit:cover}
-.songinfo{display:inline-block;vertical-align:middle;width:27%;padding-left:8px;overflow:hidden}
-.musicstatus{font-size:10px;color:#888}
-.song{font-size:13px;font-weight:bold;white-space:nowrap;overflow:hidden}
-.artist{font-size:11px;color:#aaa}
-.controls{display:inline-block;vertical-align:middle;width:31%;text-align:center;white-space:nowrap}
-.control{display:inline-block;width:30px;height:30px;margin:0 3px;vertical-align:middle}
-.control svg{width:24px;height:24px;fill:none;stroke:#fff;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.control.play svg{fill:#fff;stroke:#fff}
-
-.footer{height:20px;background:#000;border:0;color:#999;font-size:11px;padding:0 3px}
-@media(min-width:1200px){.brand{font-size:24px}.meta{font-size:14px}.gauge{width:104px;height:104px}.heading{font-size:22px}.sub{font-size:16px}.value{font-size:26px}.small{font-size:16px}.album{width:64px;height:64px}.musicstatus{font-size:13px}.song{font-size:18px}.artist{font-size:15px}.control{width:42px;height:42px}.control svg{width:32px;height:32px}.footer{font-size:15px}}
-</style></head><body>
-<table>
-<tr style="height:7%"><td colspan="6" class="header"><table style="height:auto;border:0;border-spacing:0"><tr><td style="background:#000;border:0;padding:0" class="brand">PC DASHBOARD</td><td style="background:#000;border:0;padding:0" class="meta">USB CONNECTED &nbsp; | &nbsp; $date &nbsp; $time</td></tr></table></td></tr>
-<tr style="height:25%">
-<td colspan="3">$cpuGraph<div class="metric"><div class="heading">CPU</div><div class="sub">$processorNameHTML</div><div class="value">$cpu% &nbsp; | &nbsp; $cpuTempLabel C</div><div class="small">Processor utilization</div></div></td>
-<td colspan="3">$gpuGraph<div class="metric"><div class="heading">GPU</div><div class="sub">$gpuNameHTML</div><div class="value">$gpu% &nbsp; | &nbsp; $gpuTempLabel C</div><div class="small">Graphics utilization</div></div></td>
+html,body,div,table,tr,td,span,img{-webkit-box-sizing:border-box;box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;height:100%;background:#000000;color:#F5F5F5;font-family:Arial,sans-serif;overflow:hidden}
+.shell{width:100%;height:100%;padding:0 2px}
+table.dashboard{border-collapse:separate;border-spacing:6px 5px;table-layout:fixed;width:100%;height:100%}
+td.card{padding:6px 10px;background:#090909;border:1px solid #303030;border-radius:6px;vertical-align:middle;overflow:hidden}
+td.header{height:7%;background:#000000;border:0;padding:0 2px;vertical-align:middle}
+td.footer{height:6%;background:#000000;border:0;color:#999999;font-size:11px;padding:0 2px;vertical-align:middle}
+td.music{padding:4px 10px}
+table.inner{border-collapse:collapse;border-spacing:0;table-layout:fixed;width:100%;height:100%;background:transparent}
+table.inner td{padding:0;border:0;border-radius:0;background:transparent;vertical-align:middle;overflow:hidden}
+.brand{font-size:18px;font-weight:bold;letter-spacing:1.2px;color:#F5F5F5;text-align:left}
+.meta{font-size:11px;color:#AAAAAA;text-align:right;white-space:nowrap}
+td.gauge-cell{width:92px;text-align:left}
+td.metric-cell{padding-left:6px;vertical-align:middle}
+.gauge{display:block;width:82px;height:82px}
+.heading{font-size:15px;font-weight:bold;letter-spacing:0.6px;color:#F5F5F5;margin-bottom:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub{font-size:11px;color:#AAAAAA;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.value{font-size:20px;font-weight:bold;color:#F5F5F5;margin:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.small{font-size:12px;color:#AAAAAA;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.net-row{font-size:13px;color:#F5F5F5;line-height:1.55;white-space:nowrap}
+.net-label{color:#AAAAAA}
+td.art-cell{width:60px}
+.album{display:block;width:52px;height:52px;border-radius:4px;background:#161616}
+td.song-cell{padding:0 12px}
+.musicstatus{font-size:10px;color:#888888;letter-spacing:0.8px;margin-bottom:2px;white-space:nowrap}
+.song{font-size:15px;font-weight:bold;color:#F5F5F5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.artist{font-size:12px;color:#AAAAAA;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+td.ctrl-cell{width:200px;text-align:right;white-space:nowrap}
+.control{display:inline-block;width:32px;height:32px;margin-left:6px;vertical-align:middle;text-align:center}
+.control svg{width:22px;height:22px;margin-top:5px;fill:none;stroke:#F5F5F5;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.control.play svg{fill:#FFFFFF;stroke:#FFFFFF}
+@media(min-width:1200px){
+.brand{font-size:24px}.meta{font-size:14px}
+td.gauge-cell{width:120px}.gauge{width:106px;height:106px}
+.heading{font-size:21px}.sub{font-size:15px}.value{font-size:27px}.small{font-size:16px}.net-row{font-size:17px}
+td.art-cell{width:76px}.album{width:66px;height:66px}
+.musicstatus{font-size:13px}.song{font-size:20px}.artist{font-size:16px}
+td.ctrl-cell{width:260px}.control{width:42px;height:42px;margin-left:8px}.control svg{width:28px;height:28px;margin-top:7px}
+td.footer{font-size:14px}
+}
+</style></head><body><div class="shell">
+<table class="dashboard">
+<tr style="height:7%"><td colspan="6" class="header"><table class="inner"><tr><td class="brand">PC DASHBOARD</td><td class="meta">USB CONNECTED &nbsp; | &nbsp; $date &nbsp; $time</td></tr></table></td></tr>
+<tr style="height:26%">
+<td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$cpuGraph</td><td class="metric-cell"><div class="heading">CPU</div><div class="sub">$processorNameHTML</div><div class="value">$cpuText% &nbsp; | &nbsp; $cpuTempDisplay</div><div class="small">Processor utilization</div></td></tr></table></td>
+<td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$gpuGraph</td><td class="metric-cell"><div class="heading">GPU</div><div class="sub">$gpuNameHTML</div><div class="value">$gpuText% &nbsp; | &nbsp; $gpuTempDisplay</div><div class="small">Graphics utilization</div></td></tr></table></td>
 </tr>
-<tr style="height:22%">
-<td colspan="2">$ramGraph<div class="metric"><div class="heading">RAM</div><div class="sub">Memory</div><div class="value">$ramPercent%</div><div class="small">$usedRAM / $([math]::Round($totalRAM,1)) GB</div></div></td>
-<td colspan="2">$diskGraph<div class="metric"><div class="heading">DISK ACTIVITY</div><div class="sub">Physical disk</div><div class="value">$disk%</div><div class="small">System storage activity</div></div></td>
-<td colspan="2"><div class="heading">NETWORK</div><div class="small">Download: $download MB/s<br>Upload: $upload MB/s<br>Uptime: $uptimeText</div></td>
+<tr style="height:23%">
+<td colspan="2" class="card"><table class="inner"><tr><td class="gauge-cell">$ramGraph</td><td class="metric-cell"><div class="heading">RAM</div><div class="sub">Memory</div><div class="value">$ramText%</div><div class="small">$usedRamText / $totalRamText GB</div></td></tr></table></td>
+<td colspan="2" class="card"><table class="inner"><tr><td class="gauge-cell">$diskGraph</td><td class="metric-cell"><div class="heading">DISK ACTIVITY</div><div class="sub">Physical disk</div><div class="value">$diskText%</div><div class="small">System storage activity</div></td></tr></table></td>
+<td colspan="2" class="card"><div class="heading">NETWORK</div><div class="net-row"><span class="net-label">Download:</span> $dlText MB/s</div><div class="net-row"><span class="net-label">Upload:</span> $ulText MB/s</div><div class="small">Uptime: $uptimeText</div></td>
 </tr>
-<tr style="height:22%">
-<td colspan="3">$cpuTempGraph<div class="metric"><div class="heading">CPU TEMPERATURE</div><div class="value">$cpuTempLabel C</div><div class="small">Processor sensor</div></div></td>
-<td colspan="3">$gpuTempGraph<div class="metric"><div class="heading">GPU TEMPERATURE</div><div class="value">$gpuTempLabel C</div><div class="small">Graphics sensor</div></div></td>
+<tr style="height:23%">
+<td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$cpuTempGraph</td><td class="metric-cell"><div class="heading">CPU TEMPERATURE</div><div class="value">$cpuTempDisplay</div><div class="small">Processor sensor</div></td></tr></table></td>
+<td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$gpuTempGraph</td><td class="metric-cell"><div class="heading">GPU TEMPERATURE</div><div class="value">$gpuTempDisplay</div><div class="small">Graphics sensor</div></td></tr></table></td>
 </tr>
-<tr style="height:12%"><td colspan="6" class="music"><img class="album" src="album_art.jpg" alt="Album artwork"><div class="songinfo"><div class="musicstatus">NOW PLAYING &#183; $spotifyStatusHTML</div><div class="song">$spotifyTitleHTML</div><div class="artist">$spotifyArtistHTML</div></div><div class="controls"><span class="control">$shuffleIcon</span><span class="control">$previousIcon</span><span class="control play">$playIcon</span><span class="control">$nextIcon</span><span class="control">$repeatIcon</span></div></td></tr>
-<tr style="height:5%"><td colspan="6" class="footer">SYSTEM UPTIME: $uptimeText &nbsp; | &nbsp; $date &nbsp; $time</td></tr>
-</table></body></html>
+<tr style="height:15%"><td colspan="6" class="card music"><table class="inner"><tr><td class="art-cell"><img class="album" src="album_art.jpg" alt=""></td><td class="song-cell"><div class="musicstatus">NOW PLAYING &#183; $spotifyStatusHTML</div><div class="song">$spotifyTitleHTML</div><div class="artist">$spotifyArtistHTML</div></td><td class="ctrl-cell"><span class="control">$shuffleIcon</span><span class="control">$previousIcon</span><span class="control play">$playIcon</span><span class="control">$nextIcon</span><span class="control">$repeatIcon</span></td></tr></table></td></tr>
+<tr style="height:6%"><td colspan="6" class="footer">SYSTEM UPTIME: $uptimeText &nbsp; | &nbsp; $date &nbsp; $time</td></tr>
+</table>
+</div></body></html>
 "@
 
-    # --------------------------------------
-    # SAVE AND TRANSFER THROUGH USB
-    # --------------------------------------
+        # --------------------------------------
+        # ATOMIC WRITE (NO BOM) & USB TRANSFER
+        # --------------------------------------
 
-    Set-Content -Path $tempFile -Value $html -Encoding UTF8
-    Move-Item -Path $tempFile -Destination $htmlFile -Force
-    & $adb -s $device push $htmlFile /sdcard/PCDashboard/index.html | Out-Null
+        [System.IO.File]::WriteAllText($tempFile, $html, $utf8NoBom)
+        Move-Item -Path $tempFile -Destination $htmlFile -Force
+        & $adb -s $device push $htmlFile /sdcard/PCDashboard/index.html | Out-Null
 
-    if ($null -ne $spotifyData -and $spotifyData.artwork_updated -and (Test-Path "$folder\album_art.jpg")) {
-        & $adb -s $device push "$folder\album_art.jpg" /sdcard/PCDashboard/album_art.jpg | Out-Null
+        if ($null -ne $spotifyData -and $spotifyData.artwork_updated -and (Test-Path $artworkFile)) {
+            & $adb -s $device push $artworkFile /sdcard/PCDashboard/album_art.jpg | Out-Null
+        }
+
+        # Log heartbeat once per minute to minimize unnecessary log writes.
+        if ($cycleCount -eq 1 -or ($cycleCount % 12) -eq 0) {
+            Write-Host "Status $time | CPU: $cpuText% ($cpuTempDisplay) | GPU: $gpuText% ($gpuTempDisplay) | RAM: $ramText% | Disk: $diskText%"
+        }
+
+        $elapsedMs = $cycleStopwatch.ElapsedMilliseconds
+        $sleepMs = [math]::Max(250, [int]($pollIntervalMs - $elapsedMs))
+        Start-Sleep -Milliseconds $sleepMs
     }
-
-    Write-Host "Updated: $time | CPU: $cpu% | GPU: $gpu% | RAM: $ramPercent% | Disk: $disk%"
-    Start-Sleep -Seconds 5
+}
+finally {
+    Stop-SpotifyHelper
+    if ($null -ne $cpuCounter) { try { $cpuCounter.Dispose() } catch {} }
+    if ($null -ne $diskCounter) { try { $diskCounter.Dispose() } catch {} }
+    if (Test-Path $tempFile) { Remove-Item $tempFile -Force -ErrorAction SilentlyContinue }
+    Write-Host "PC Dashboard monitoring stopped."
 }
