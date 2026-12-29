@@ -99,7 +99,7 @@ function Make-Graph($history, $color) {
     $display = [math]::Round($latest, 0)
 
     $svg = @"
-<svg viewBox="0 0 120 120" width="100%" height="112"
+<svg class="gauge" viewBox="0 0 120 120" width="72" height="72"
      xmlns="http://www.w3.org/2000/svg" role="img">
   <circle cx="60" cy="60" r="38" fill="none"
           stroke="#292929" stroke-width="7"/>
@@ -434,14 +434,15 @@ $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;background:#000;color:#f5f5f5;font-family:Arial,sans-serif;overflow:hidden}
-body{padding:8px 10px;display:flex;flex-direction:column;gap:6px}
+body{width:100vw;height:100vh;min-height:0;padding:8px 10px;display:flex;flex-direction:column;gap:6px;overflow:hidden}
 .header{height:28px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #252525;padding:0 2px 5px;flex-shrink:0}
 .brand{font-size:15px;font-weight:700;letter-spacing:1.2px}.meta{font-size:9px;color:#bbb}
-.grid{display:grid;gap:6px;min-height:0}
-.top-grid{grid-template-columns:1fr 1fr;flex:1.15}
-.three-grid{grid-template-columns:repeat(3,minmax(0,1fr));flex:1}
-.card{min-width:0;min-height:0;padding:6px 8px;background:#090909;border:1px solid #303030;border-radius:7px;display:flex;align-items:center;gap:7px;overflow:hidden}
-.gauge{width:70px;height:70px;flex-shrink:0}
+.grid{display:grid;gap:6px;min-height:0;min-width:0;flex:1 1 0;align-items:stretch}
+.top-grid{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr);flex:1.15 1 0}
+.three-grid{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:minmax(0,1fr);flex:1 1 0}
+.card{width:100%;height:100%;min-width:0;min-height:0;padding:6px 8px;background:#090909;border:1px solid #303030;border-radius:7px;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:7px;overflow:hidden}
+.card>svg.gauge{display:block;width:72px!important;height:72px!important;min-width:72px;max-width:72px;flex:0 0 72px}
+.card>.info{min-width:0;flex:1 1 0;overflow:hidden}
 .info{min-width:0;flex:1;overflow:hidden}
 .heading{font-size:11px;font-weight:700;margin-bottom:3px}
 .sub{font-size:8px;color:#aaa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:4px}
@@ -452,7 +453,7 @@ body{padding:8px 10px;display:flex;flex-direction:column;gap:6px}
 .music-info{min-width:0;flex:1}.music-status{font-size:7px;color:#888}
 .music-title{font-size:10px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .music-artist{font-size:8px;color:#aaa;margin-top:2px}
-.controls{font-size:13px;white-space:nowrap;letter-spacing:5px}
+.controls{font-size:12px;white-space:nowrap;letter-spacing:2px;font-family:Arial,sans-serif}
 .progress{width:25%;min-width:65px}.track{height:4px;background:#292929;border-radius:4px}
 .track i{display:block;width:0;height:100%;background:#fff}
 .times{display:flex;justify-content:space-between;font-size:7px;color:#888;margin-top:3px}
@@ -473,7 +474,7 @@ body{padding:8px 10px;display:flex;flex-direction:column;gap:6px}
  <section class="card"><div class="info"><div class="heading">GPU TEMPERATURE</div><div class="value">$gpuTemp&deg;C</div><div class="small">Graphics sensor</div></div></section>
  <section class="card"><div class="info"><div class="heading">SYSTEM</div><div class="value">$time</div><div class="small">$date</div></div></section>
 </div>
-<div class="music"><img class="album" src="album_art.jpg" alt="Album artwork"><div class="music-info"><div class="music-status">NOW PLAYING · $spotifyStatusHTML</div><div class="music-title">$spotifyTitleHTML</div><div class="music-artist">$spotifyArtistHTML</div></div><div class="controls">⇄　◀　Ⅱ　▶　↻</div><div class="progress"><div class="track"><i></i></div><div class="times"><span>--:--</span><span>--:--</span></div></div></div>
+<div class="music"><img class="album" src="album_art.jpg" alt="Album artwork"><div class="music-info"><div class="music-status">NOW PLAYING · $spotifyStatusHTML</div><div class="music-title">$spotifyTitleHTML</div><div class="music-artist">$spotifyArtistHTML</div></div><div class="controls">SHUFFLE &nbsp; PREV &nbsp; PLAY &nbsp; NEXT &nbsp; REPEAT</div><div class="progress"><div class="track"><i></i></div><div class="times"><span>--:--</span><span>--:--</span></div></div></div>
 </body></html>
 "@
 
