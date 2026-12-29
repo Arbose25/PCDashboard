@@ -92,6 +92,9 @@ class DashboardApp:
         self.adb = ROOT / "platform-tools" / "adb.exe"
         self.monitor_script = ROOT / "monitor-v6.ps1"
         self.viewer_apk = ROOT / "PCDashboardViewer.apk"
+        self.viewer_apk_legacy = ROOT / "PCDashboardViewer-Android4.4-5.apk"
+        self.viewer_apk_modern = ROOT / "PCDashboardViewer-Android6plus.apk"
+        self.viewer_package = "com.pcdashboard.viewer.legacy"
         self.spotify_exe = ROOT / "spotify_nowplaying.exe"
         self.html_file = ROOT / "index.html"
         self.art_file = ROOT / "album_art.jpg"
@@ -344,6 +347,22 @@ class DashboardApp:
             if state.returncode != 0 or state.stdout.strip() != "device":
                 raise RuntimeError("The selected Android device is not authorized or is disconnected.")
 
+            sdk_result = run_capture([
+                str(self.adb), "-s", device, "shell", "getprop", "ro.build.version.sdk"
+            ], timeout=15)
+            try:
+                android_api = int(sdk_result.stdout.strip())
+            except (ValueError, AttributeError):
+                android_api = 19
+            if android_api >= 23:
+                selected_viewer = self.viewer_apk_modern
+                self.viewer_package = "com.pcdashboard.viewer.modern"
+            else:
+                selected_viewer = self.viewer_apk_legacy
+                self.viewer_package = "com.pcdashboard.viewer.legacy"
+            if not selected_viewer.is_file():
+                selected_viewer = self.viewer_apk
+
             env = os.environ.copy()
             env["PCDASHBOARD_ROOT"] = str(ROOT)
             env["PCDASHBOARD_ADB"] = str(self.adb)
@@ -389,10 +408,10 @@ class DashboardApp:
                 if art.returncode != 0:
                     self.post("message", "Dashboard transferred; album artwork transfer failed.")
             self.post("status", "adb|Connected: " + device)
-            if not self.viewer_apk.is_file():
-                raise RuntimeError("PCDashboardViewer.apk is missing from the application folder.")
+            if not selected_viewer.is_file():
+                raise RuntimeError("The Android viewer APK is missing from the application folder.")
             install = run_capture([
-                str(self.adb), "-s", device, "install", "-r", str(self.viewer_apk)
+                str(self.adb), "-s", device, "install", "-r", str(selected_viewer)
             ], timeout=90)
             install_output = (install.stdout + "\n" + install.stderr).lower()
             if install.returncode != 0 and (
@@ -402,10 +421,10 @@ class DashboardApp:
             ):
                 # CI debug signing keys can change between builds; replace the old test viewer.
                 run_capture([
-                    str(self.adb), "-s", device, "uninstall", "com.pcdashboard.viewer.legacy"
+                    str(self.adb), "-s", device, "uninstall", self.viewer_package
                 ], timeout=30)
                 install = run_capture([
-                    str(self.adb), "-s", device, "install", str(self.viewer_apk)
+                    str(self.adb), "-s", device, "install", str(selected_viewer)
                 ], timeout=90)
 
             if install.returncode != 0 or "success" not in (install.stdout + install.stderr).lower():
@@ -416,7 +435,7 @@ class DashboardApp:
 
             opened = run_capture([
                 str(self.adb), "-s", device, "shell", "am", "start",
-                "-n", "com.pcdashboard.viewer.legacy/com.pcdashboard.viewer.MainActivity"
+                "-n", self.viewer_package + "/com.pcdashboard.viewer.MainActivity"
             ], timeout=20)
             if opened.returncode != 0 or "error" in (opened.stdout + opened.stderr).lower():
                 raise RuntimeError(
