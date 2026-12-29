@@ -40,6 +40,9 @@ public class MainActivity extends Activity {
                 if (modified != lastLoadedModified || length != lastLoadedLength) {
                     lastLoadedModified = modified;
                     lastLoadedLength = length;
+                    // Clear RAM-only image cache so Android 4.4 WebView releases old artwork bitmaps
+                    // and never serves stale local file:// album covers.
+                    webView.clearCache(false);
                     webView.loadUrl("file://" + DASHBOARD);
                 }
             } else {

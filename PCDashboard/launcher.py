@@ -401,11 +401,7 @@ class DashboardApp:
                                 str(self.html_file), TABLET_INDEX], timeout=20)
             if push.returncode != 0:
                 raise RuntimeError("Could not transfer index.html to the tablet:\n" + push.stderr)
-            if self.art_file.exists():
-                art = run_capture([str(self.adb), "-s", device, "push",
-                                   str(self.art_file), TABLET_FOLDER + "/album_art.jpg"], timeout=20)
-                if art.returncode != 0:
-                    self.post("message", "Dashboard transferred; album artwork transfer failed.")
+            # Note: hashed album artwork (art_<hash>.png/.jpg) is pushed by monitor-v6.ps1 on cycle 1.
             self.post("status", "adb|Connected: " + device)
             if not selected_viewer.is_file():
                 raise RuntimeError("The Android viewer APK is missing from the application folder.")

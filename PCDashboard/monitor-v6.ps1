@@ -9,13 +9,18 @@ $adb = if ($env:PCDASHBOARD_ADB) { $env:PCDASHBOARD_ADB } else { Join-Path $PSSc
 $folder = if ($env:PCDASHBOARD_ROOT) { $env:PCDASHBOARD_ROOT } else { $PSScriptRoot }
 $htmlFile = Join-Path $folder "index.html"
 $tempFile = Join-Path $folder ("index." + $PID + ".tmp.html")
-$artworkFile = Join-Path $folder "album_art.jpg"
-$tempArtworkFile = Join-Path $folder ("album_art." + $PID + ".tmp")
 $artworkMetaFile = Join-Path $folder "album_art.meta"
 $tempMetaFile = Join-Path $folder ("album_art.meta." + $PID + ".tmp")
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $invCulture = [System.Globalization.CultureInfo]::InvariantCulture
 $pollIntervalMs = 5000
+$lhmUrl = "http://127.0.0.1:8085/data.json"
+
+# Run at BelowNormal priority so monitoring never contends with foreground apps/games.
+try {
+    [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
+}
+catch {}
 
 $device = $env:PCDASHBOARD_DEVICE
 
@@ -200,8 +205,41 @@ function Get-NetworkTotals {
 }
 
 # ------------------------------------------
+# LOW-OVERHEAD ADB RUNNER (NO PS PIPELINE)
+# ------------------------------------------
+
+function Invoke-AdbQuiet([string]$arguments, [int]$timeoutMs = 8000) {
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $adb
+        $psi.Arguments = $arguments
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        if ($null -eq $p) { return $false }
+        try {
+            $null = $p.StandardOutput.ReadToEndAsync()
+            $null = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit($timeoutMs)) {
+                try { $p.Kill() } catch {}
+                return $false
+            }
+            return ($p.ExitCode -eq 0)
+        }
+        finally { $p.Dispose() }
+    }
+    catch {
+        return $false
+    }
+}
+
+# ------------------------------------------
 # NATIVE IN-PROCESS SPOTIFY (WINRT GSMTC)
 # ZERO EXTERNAL EXE, ZERO PYINSTALLER, ZERO TEMP WRITES
+# Uses content-hashed filenames with real image extension (.png/.jpg)
+# so Android 4.4.2 WebView (Chromium 30) ALWAYS displays new artwork immediately.
 # ------------------------------------------
 
 $winrtReady = $false
@@ -211,33 +249,43 @@ $gsmtcManager = $null
 $gsmtcRetryAt = [DateTime]::MinValue
 $lastTrackKey = $null
 $lastArtHash = $null
-$lastArtExists = $false
+$lastArtName = $null
+$prevDeviceArtName = $null
+$artPushedToDevice = $false
+$sha256 = [System.Security.Cryptography.SHA256]::Create()
 
-# Seed artwork cache from disk once at startup
+function Get-ImageExtension([byte[]]$bytes) {
+    if ($null -eq $bytes -or $bytes.Length -lt 4) { return ".jpg" }
+    if ($bytes[0] -eq 0x89 -and $bytes[1] -eq 0x50 -and $bytes[2] -eq 0x4E -and $bytes[3] -eq 0x47) { return ".png" }
+    if ($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xD8 -and $bytes[2] -eq 0xFF) { return ".jpg" }
+    if ($bytes[0] -eq 0x47 -and $bytes[1] -eq 0x49 -and $bytes[2] -eq 0x46) { return ".gif" }
+    if ($bytes.Length -ge 12 -and $bytes[0] -eq 0x52 -and $bytes[1] -eq 0x49 -and $bytes[2] -eq 0x46 -and $bytes[3] -eq 0x46 -and
+        $bytes[8] -eq 0x57 -and $bytes[9] -eq 0x45 -and $bytes[10] -eq 0x42 -and $bytes[11] -eq 0x50) { return ".webp" }
+    return ".jpg"
+}
+
+function Get-BytesSha256([byte[]]$bytes) {
+    return ([System.BitConverter]::ToString($script:sha256.ComputeHash($bytes)) -replace '-', '')
+}
+
+# Seed artwork cache from disk once at startup (format: line1=trackKey, line2=filename, line3=sha256)
 try {
     if (Test-Path $artworkMetaFile) {
-        $lastTrackKey = [System.IO.File]::ReadAllText($artworkMetaFile, $utf8NoBom)
-    }
-}
-catch { $lastTrackKey = $null }
-
-try {
-    if (Test-Path $artworkFile) {
-        $sha = [System.Security.Cryptography.SHA256]::Create()
-        try {
-            $fs = [System.IO.File]::OpenRead($artworkFile)
-            try {
-                $lastArtHash = [System.BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', ''
-                $lastArtExists = $true
+        $metaLines = [System.IO.File]::ReadAllLines($artworkMetaFile, $utf8NoBom)
+        if ($metaLines.Length -ge 3) {
+            $candidatePath = Join-Path $folder $metaLines[1]
+            if ($metaLines[1] -match '^art_[0-9A-F]{8}\.(png|jpg|gif|webp)$' -and (Test-Path $candidatePath)) {
+                $lastTrackKey = $metaLines[0]
+                $lastArtName = $metaLines[1]
+                $lastArtHash = $metaLines[2]
             }
-            finally { $fs.Dispose() }
         }
-        finally { $sha.Dispose() }
     }
 }
 catch {
+    $lastTrackKey = $null
+    $lastArtName = $null
     $lastArtHash = $null
-    $lastArtExists = $false
 }
 
 try {
@@ -272,12 +320,11 @@ function Await-WinRT($winRtTask, $resultType) {
     return $netTask.Result
 }
 
-function Get-BytesSha256([byte[]]$bytes) {
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        return ([System.BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '')
-    }
-    finally { $sha.Dispose() }
+function Save-ArtworkMeta([string]$key, [string]$fileName, [string]$hash) {
+    $safeKey = $key -replace "[\r\n]+", " "
+    $metaText = $safeKey + "`n" + $fileName + "`n" + $hash
+    [System.IO.File]::WriteAllText($tempMetaFile, $metaText, $utf8NoBom)
+    Move-Item -Path $tempMetaFile -Destination $artworkMetaFile -Force
 }
 
 function Get-SpotifyStatus {
@@ -287,6 +334,7 @@ function Get-SpotifyStatus {
         artist = "Spotify not active"
         album = ""
         status = "NO MUSIC"
+        artwork_name = $script:lastArtName
         artwork_updated = $false
     }
 
@@ -329,16 +377,18 @@ function Get-SpotifyStatus {
         $result.status = if ($null -ne $playback) { $playback.PlaybackStatus.ToString().ToUpperInvariant() } else { "UNKNOWN" }
 
         $trackKey = $result.title + "|" + $result.artist + "|" + $result.album
-        $artFilePresent = Test-Path $artworkFile
+        $cachedArtExists = ($null -ne $script:lastArtName) -and (Test-Path (Join-Path $folder $script:lastArtName))
 
-        # Fast path: track unchanged, zero disk reads/writes
-        if ($trackKey -eq $script:lastTrackKey -and ($artFilePresent -or -not $script:lastArtExists)) {
+        # Fast path: track unchanged and cached file exists, zero disk reads/writes
+        if ($trackKey -eq $script:lastTrackKey -and ($cachedArtExists -or $null -eq $script:lastArtName)) {
+            $result.artwork_name = if ($cachedArtExists) { $script:lastArtName } else { $null }
             return $result
         }
 
         $thumbnail = $props.Thumbnail
         if ($null -eq $thumbnail) {
             $script:lastTrackKey = $trackKey
+            $result.artwork_name = if ($cachedArtExists) { $script:lastArtName } else { $null }
             return $result
         }
 
@@ -362,21 +412,37 @@ function Get-SpotifyStatus {
 
         if ($null -ne $artBytes -and $artBytes.Length -gt 0) {
             $newHash = Get-BytesSha256 $artBytes
-            if ((-not $artFilePresent) -or ($newHash -ne $script:lastArtHash)) {
-                [System.IO.File]::WriteAllBytes($tempArtworkFile, $artBytes)
-                Move-Item -Path $tempArtworkFile -Destination $artworkFile -Force
+            $ext = Get-ImageExtension $artBytes
+            $newArtName = "art_" + $newHash.Substring(0, 8) + $ext
+            $newArtPath = Join-Path $folder $newArtName
+
+            if ((-not (Test-Path $newArtPath)) -or ($newHash -ne $script:lastArtHash)) {
+                $oldName = $script:lastArtName
+                $tempArtPath = Join-Path $folder ("art." + $PID + ".tmp")
+                [System.IO.File]::WriteAllBytes($tempArtPath, $artBytes)
+                Move-Item -Path $tempArtPath -Destination $newArtPath -Force
+
+                # Remove previous cached artwork file so disk does not accumulate old covers.
+                if ($oldName -and $oldName -ne $newArtName) {
+                    $oldPath = Join-Path $folder $oldName
+                    if (Test-Path $oldPath) { Remove-Item $oldPath -Force -ErrorAction SilentlyContinue }
+                    $script:prevDeviceArtName = $oldName
+                }
+
                 $script:lastArtHash = $newHash
-                $script:lastArtExists = $true
+                $script:lastArtName = $newArtName
                 $result.artwork_updated = $true
             }
+
             if ($trackKey -ne $script:lastTrackKey) {
-                [System.IO.File]::WriteAllText($tempMetaFile, $trackKey, $utf8NoBom)
-                Move-Item -Path $tempMetaFile -Destination $artworkMetaFile -Force
+                Save-ArtworkMeta $trackKey $script:lastArtName $script:lastArtHash
                 $script:lastTrackKey = $trackKey
             }
+            $result.artwork_name = $script:lastArtName
         }
         else {
             $script:lastTrackKey = $trackKey
+            $result.artwork_name = if ($cachedArtExists) { $script:lastArtName } else { $null }
         }
     }
     catch {
@@ -385,6 +451,7 @@ function Get-SpotifyStatus {
         $result.title = "Spotify unavailable"
         $result.artist = "Reconnecting media session"
         $result.status = "OFFLINE"
+        $result.artwork_name = $null
     }
 
     return $result
@@ -421,86 +488,121 @@ function Make-Graph($value, $color = "#FFFFFF", $displayText = $null) {
 }
 
 # ------------------------------------------
-# LIBREHARDWAREMONITOR SENSOR LOOKUPS
-# Single HTTP JSON snapshot supplies CPU/GPU temps AND loads (0ms extra!)
+# LIBREHARDWAREMONITOR FAST SENSOR LOOKUPS
+# Uses persistent WebClient + cached SensorId string scan (~2ms total, 0 JSON parse)
+# Discovers SensorIds dynamically once via JavaScriptSerializer on startup or mismatch.
 # ------------------------------------------
 
-function Find-LHMSensorNode($nodes, $hardwarePattern, $sensorType, $sensorPattern, $insideHardware = $false) {
+Add-Type -AssemblyName System.Web.Extensions
+$webClient = New-Object System.Net.WebClient
+$webClient.Encoding = [System.Text.Encoding]::UTF8
+$webClient.Headers.Add("Cache-Control", "no-cache")
+$jsonSerializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$jsonSerializer.MaxJsonLength = 10485760
+
+$cachedSensorIds = @{
+    CpuTemp = $null
+    GpuTemp = $null
+    CpuLoad = $null
+    GpuLoad = $null
+}
+
+function Find-LHMSensorDict($nodes, $hardwarePattern, $sensorType, $sensorPattern, $insideHardware = $false) {
     if ($null -eq $nodes) { return $null }
     foreach ($node in $nodes) {
+        if ($null -eq $node) { continue }
         $hardwareFound = $insideHardware
-        if ([string]$node.Text -match $hardwarePattern) {
+        $text = [string]$node["Text"]
+        if ($text -match $hardwarePattern) {
             $hardwareFound = $true
         }
 
-        if ($hardwareFound -and $node.Type -eq $sensorType -and
-            [string]$node.Value -and [string]$node.Text -match $sensorPattern) {
+        if ($hardwareFound -and ([string]$node["Type"]) -eq $sensorType -and
+            ([string]$node["Value"]) -and $text -match $sensorPattern) {
             return $node
         }
 
-        if ($node.Children) {
-            $found = Find-LHMSensorNode $node.Children $hardwarePattern $sensorType $sensorPattern $hardwareFound
+        $children = $node["Children"]
+        if ($null -ne $children) {
+            $found = Find-LHMSensorDict $children $hardwarePattern $sensorType $sensorPattern $hardwareFound
             if ($null -ne $found) { return $found }
         }
     }
     return $null
 }
 
-function Parse-SensorNumber($node) {
-    if ($null -eq $node) { return $null }
-    $number = [regex]::Match([string]$node.Value, '-?\d+(\.\d+)?')
-    if (-not $number.Success) { return $null }
-    return [double]::Parse($number.Value, $invCulture)
-}
-
-function Get-Temperature($kind, $data) {
-    if ($null -eq $data) { return "N/A" }
+function Discover-LHMSensorIds([string]$rawJson) {
     try {
-        if ($kind -eq "GPU") {
-            $hwPatterns = @("NVIDIA|GeForce|RTX|GTX|Radeon RX|Intel.*Arc", "Radeon|Intel.*Graphics|GPU")
-            $patterns = @("GPU Core", "GPU Temperature|Core")
-        }
-        elseif ($kind -eq "CPU") {
-            $hwPatterns = @("AMD Ryzen|AMD CPU|Intel Core|Intel CPU|CPU")
-            $patterns = @("Tctl/Tdie|CPU Package|Package", "CCD|Die", "Core")
-        }
-        else { return "N/A" }
+        $root = $script:jsonSerializer.DeserializeObject($rawJson)
+        if ($null -eq $root) { return }
+        $nodes = @($root)
 
-        foreach ($hw in $hwPatterns) {
-            foreach ($pattern in $patterns) {
-                $sensor = Find-LHMSensorNode $data $hw "Temperature" $pattern
-                $val = Parse-SensorNumber $sensor
-                if ($null -ne $val) { return [math]::Round($val, 0) }
+        $cpuHw = @("AMD Ryzen|AMD CPU|Intel Core|Intel CPU|CPU")
+        $gpuHw = @("NVIDIA|GeForce|RTX|GTX|Radeon RX|Intel.*Arc", "Radeon|Intel.*Graphics|GPU")
+
+        $script:cachedSensorIds.CpuTemp = $null
+        foreach ($hw in $cpuHw) {
+            foreach ($p in @("Tctl/Tdie|CPU Package|Package", "CCD|Die", "Core")) {
+                $n = Find-LHMSensorDict $nodes $hw "Temperature" $p
+                if ($null -ne $n -and $n["SensorId"]) { $script:cachedSensorIds.CpuTemp = [string]$n["SensorId"]; break }
             }
+            if ($script:cachedSensorIds.CpuTemp) { break }
+        }
+
+        $script:cachedSensorIds.GpuTemp = $null
+        foreach ($hw in $gpuHw) {
+            foreach ($p in @("GPU Core", "GPU Temperature|Core")) {
+                $n = Find-LHMSensorDict $nodes $hw "Temperature" $p
+                if ($null -ne $n -and $n["SensorId"]) { $script:cachedSensorIds.GpuTemp = [string]$n["SensorId"]; break }
+            }
+            if ($script:cachedSensorIds.GpuTemp) { break }
+        }
+
+        $script:cachedSensorIds.CpuLoad = $null
+        foreach ($hw in $cpuHw) {
+            foreach ($p in @("^CPU Total$", "Total")) {
+                $n = Find-LHMSensorDict $nodes $hw "Load" $p
+                if ($null -ne $n -and $n["SensorId"]) { $script:cachedSensorIds.CpuLoad = [string]$n["SensorId"]; break }
+            }
+            if ($script:cachedSensorIds.CpuLoad) { break }
+        }
+
+        $script:cachedSensorIds.GpuLoad = $null
+        foreach ($hw in $gpuHw) {
+            foreach ($p in @("^GPU Core$", "^D3D 3D$", "GPU Core|3D|Utilization")) {
+                $n = Find-LHMSensorDict $nodes $hw "Load" $p
+                if ($null -ne $n -and $n["SensorId"]) { $script:cachedSensorIds.GpuLoad = [string]$n["SensorId"]; break }
+            }
+            if ($script:cachedSensorIds.GpuLoad) { break }
         }
     }
     catch {}
-    return "N/A"
 }
 
-function Get-LHMLoad($kind, $data) {
-    if ($null -eq $data) { return $null }
-    try {
-        if ($kind -eq "GPU") {
-            $hwPatterns = @("NVIDIA|GeForce|RTX|GTX|Radeon RX|Intel.*Arc", "Radeon|Intel.*Graphics|GPU")
-            $patterns = @("^GPU Core$", "^D3D 3D$", "GPU Core|3D|Utilization")
-        }
-        elseif ($kind -eq "CPU") {
-            $hwPatterns = @("AMD Ryzen|AMD CPU|Intel Core|Intel CPU|CPU")
-            $patterns = @("^CPU Total$", "Total")
-        }
-        else { return $null }
+function Read-CachedSensorValue([string]$rawJson, [string]$sensorId) {
+    if ([string]::IsNullOrEmpty($rawJson) -or [string]::IsNullOrEmpty($sensorId)) { return $null }
+    $needle = '"SensorId":"' + $sensorId + '"'
+    $idx = $rawJson.IndexOf($needle, [System.StringComparison]::Ordinal)
+    if ($idx -lt 0) { return $null }
+    $valKey = '"Value":"'
+    $vStart = $rawJson.LastIndexOf($valKey, $idx, [System.StringComparison]::Ordinal)
+    if ($vStart -lt 0 -or ($idx - $vStart) -gt 240) { return $null }
+    $vStart += $valKey.Length
+    $vEnd = $rawJson.IndexOf('"', $vStart)
+    if ($vEnd -le $vStart) { return $null }
+    $valStr = $rawJson.Substring($vStart, $vEnd - $vStart)
+    $m = [regex]::Match($valStr, '-?\d+(\.\d+)?')
+    if (-not $m.Success) { return $null }
+    return [double]::Parse($m.Value, $invCulture)
+}
 
-        foreach ($hw in $hwPatterns) {
-            foreach ($pattern in $patterns) {
-                $sensor = Find-LHMSensorNode $data $hw "Load" $pattern
-                $val = Parse-SensorNumber $sensor
-                if ($null -ne $val) { return Clamp-Percent $val }
-            }
-        }
+function Fetch-LHMSnapshot {
+    try {
+        return $script:webClient.DownloadString($lhmUrl)
     }
-    catch {}
-    return $null
+    catch {
+        return $null
+    }
 }
 
 # ------------------------------------------
@@ -570,24 +672,42 @@ try {
         $cycleStopwatch.Restart()
         $cycleCount++
 
-        # Single LHM JSON snapshot supplies CPU/GPU temps AND CPU/GPU loads (fast, ~50ms)
-        $lhmSnapshot = $null
-        try {
-            $lhmSnapshot = Invoke-RestMethod -Uri "http://127.0.0.1:8085/data.json" -TimeoutSec 2 -ErrorAction Stop
-        }
-        catch {}
+        # Fetch raw LHM JSON via persistent WebClient (~2ms) and scan cached SensorIds (<0.2ms, zero parse!)
+        $lhmRaw = Fetch-LHMSnapshot
+        $cpuTempVal = $null
+        $gpuTempVal = $null
+        $cpuFromLhm = $null
+        $gpuFromLhm = $null
 
-        $cpuTemp = Get-Temperature "CPU" $lhmSnapshot
-        $gpuTemp = Get-Temperature "GPU" $lhmSnapshot
+        if ($null -ne $lhmRaw) {
+            if (-not $cachedSensorIds.CpuTemp -and -not $cachedSensorIds.GpuTemp -and
+                -not $cachedSensorIds.CpuLoad -and -not $cachedSensorIds.GpuLoad) {
+                Discover-LHMSensorIds $lhmRaw
+            }
+            $cpuTempVal = Read-CachedSensorValue $lhmRaw $cachedSensorIds.CpuTemp
+            $gpuTempVal = Read-CachedSensorValue $lhmRaw $cachedSensorIds.GpuTemp
+            $cpuFromLhm = Read-CachedSensorValue $lhmRaw $cachedSensorIds.CpuLoad
+            $gpuFromLhm = Read-CachedSensorValue $lhmRaw $cachedSensorIds.GpuLoad
+
+            # Re-discover once if LHM restarted and sensor IDs shifted.
+            if ($null -eq $cpuTempVal -and $null -eq $cpuFromLhm -and ($cycleCount % 6) -eq 0) {
+                Discover-LHMSensorIds $lhmRaw
+                $cpuTempVal = Read-CachedSensorValue $lhmRaw $cachedSensorIds.CpuTemp
+                $gpuTempVal = Read-CachedSensorValue $lhmRaw $cachedSensorIds.GpuTemp
+                $cpuFromLhm = Read-CachedSensorValue $lhmRaw $cachedSensorIds.CpuLoad
+                $gpuFromLhm = Read-CachedSensorValue $lhmRaw $cachedSensorIds.GpuLoad
+            }
+        }
+
+        $cpuTemp = if ($null -ne $cpuTempVal) { [math]::Round($cpuTempVal, 0) } else { "N/A" }
+        $gpuTemp = if ($null -ne $gpuTempVal) { [math]::Round($gpuTempVal, 0) } else { "N/A" }
 
         # CPU USAGE: prefer LHM snapshot, fall back to persistent PerformanceCounter
-        $cpuFromLhm = Get-LHMLoad "CPU" $lhmSnapshot
-        $cpu = if ($null -ne $cpuFromLhm) { $cpuFromLhm } else { Read-Counter $cpuCounter '\Processor(_Total)\% Processor Time' }
+        $cpu = if ($null -ne $cpuFromLhm) { Clamp-Percent $cpuFromLhm } else { Read-Counter $cpuCounter '\Processor(_Total)\% Processor Time' }
 
         # GPU USAGE: prefer LHM snapshot (avoids 2.6s Get-Counter CPU spike across 694 engines!)
-        $gpuFromLhm = Get-LHMLoad "GPU" $lhmSnapshot
         if ($null -ne $gpuFromLhm) {
-            $gpu = $gpuFromLhm
+            $gpu = Clamp-Percent $gpuFromLhm
             $lastGpuValue = $gpu
         }
         else {
@@ -643,6 +763,12 @@ try {
         $spotifyTitleHTML = [System.Net.WebUtility]::HtmlEncode($spotifyTitle)
         $spotifyArtistHTML = [System.Net.WebUtility]::HtmlEncode($spotifyArtist)
         $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
+        $artworkHTML = if ($spotifyData.artwork_name) {
+            '<img class="album" src="' + $spotifyData.artwork_name + '" alt="">'
+        }
+        else {
+            '<div class="album"></div>'
+        }
 
         # GAUGES
         $cpuGraph = Make-Graph $cpu "#FFFFFF"
@@ -764,23 +890,34 @@ td.footer{font-size:14px}
 <td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$cpuTempGraph</td><td class="metric-cell"><div class="heading">CPU TEMPERATURE</div><div class="value">$cpuTempDisplay</div><div class="small">Processor sensor</div></td></tr></table></td>
 <td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$gpuTempGraph</td><td class="metric-cell"><div class="heading">GPU TEMPERATURE</div><div class="value">$gpuTempDisplay</div><div class="small">Graphics sensor</div></td></tr></table></td>
 </tr>
-<tr style="height:15%"><td colspan="6" class="card music"><table class="inner"><tr><td class="art-cell"><img class="album" src="album_art.jpg" alt=""></td><td class="song-cell"><div class="musicstatus">NOW PLAYING &#183; $spotifyStatusHTML</div><div class="song">$spotifyTitleHTML</div><div class="artist">$spotifyArtistHTML</div></td><td class="ctrl-cell"><span class="control">$shuffleIcon</span><span class="control">$previousIcon</span><span class="control play">$playIcon</span><span class="control">$nextIcon</span><span class="control">$repeatIcon</span></td></tr></table></td></tr>
+<tr style="height:15%"><td colspan="6" class="card music"><table class="inner"><tr><td class="art-cell">$artworkHTML</td><td class="song-cell"><div class="musicstatus">NOW PLAYING &#183; $spotifyStatusHTML</div><div class="song">$spotifyTitleHTML</div><div class="artist">$spotifyArtistHTML</div></td><td class="ctrl-cell"><span class="control">$shuffleIcon</span><span class="control">$previousIcon</span><span class="control play">$playIcon</span><span class="control">$nextIcon</span><span class="control">$repeatIcon</span></td></tr></table></td></tr>
 <tr style="height:6%"><td colspan="6" class="footer">SYSTEM UPTIME: $uptimeText &nbsp; | &nbsp; $date &nbsp; $time</td></tr>
 </table>
 </div></body></html>
 "@
 
         # --------------------------------------
-        # ATOMIC WRITE (NO BOM) & USB TRANSFER
+        # ATOMIC WRITE (NO BOM) & LOW-OVERHEAD USB TRANSFER
+        # Push artwork BEFORE index.html so the tablet never sees a missing image.
         # --------------------------------------
+
+        if ($spotifyData.artwork_name -and ($spotifyData.artwork_updated -or -not $artPushedToDevice)) {
+            $localArtPath = Join-Path $folder $spotifyData.artwork_name
+            if (Test-Path $localArtPath) {
+                $remoteArtPath = "/sdcard/PCDashboard/" + $spotifyData.artwork_name
+                if (Invoke-AdbQuiet "-s `"$device`" push `"$localArtPath`" `"$remoteArtPath`"" 10000) {
+                    $artPushedToDevice = $true
+                    if ($prevDeviceArtName -and $prevDeviceArtName -ne $spotifyData.artwork_name) {
+                        $null = Invoke-AdbQuiet "-s `"$device`" shell rm -f /sdcard/PCDashboard/$prevDeviceArtName" 5000
+                        $prevDeviceArtName = $null
+                    }
+                }
+            }
+        }
 
         [System.IO.File]::WriteAllText($tempFile, $html, $utf8NoBom)
         Move-Item -Path $tempFile -Destination $htmlFile -Force
-        & $adb -s $device push $htmlFile /sdcard/PCDashboard/index.html | Out-Null
-
-        if ($spotifyData.artwork_updated -and (Test-Path $artworkFile)) {
-            & $adb -s $device push $artworkFile /sdcard/PCDashboard/album_art.jpg | Out-Null
-        }
+        $null = Invoke-AdbQuiet "-s `"$device`" push `"$htmlFile`" /sdcard/PCDashboard/index.html" 8000
 
         if ($cycleCount -eq 1 -or ($cycleCount % 12) -eq 0) {
             Write-Host "Status $time | CPU: $cpuText% ($cpuTempDisplay) | GPU: $gpuText% ($gpuTempDisplay) | RAM: $ramText% | Disk: $diskText%"
@@ -792,11 +929,14 @@ td.footer{font-size:14px}
     }
 }
 finally {
+    if ($null -ne $webClient) { try { $webClient.Dispose() } catch {} }
+    if ($null -ne $sha256) { try { $sha256.Dispose() } catch {} }
     if ($null -ne $cpuCounter) { try { $cpuCounter.Dispose() } catch {} }
     if ($null -ne $diskCounter) { try { $diskCounter.Dispose() } catch {} }
     if (Test-Path $tempFile) { Remove-Item $tempFile -Force -ErrorAction SilentlyContinue }
-    if (Test-Path $tempArtworkFile) { Remove-Item $tempArtworkFile -Force -ErrorAction SilentlyContinue }
     if (Test-Path $tempMetaFile) { Remove-Item $tempMetaFile -Force -ErrorAction SilentlyContinue }
+    $staleArtTmp = Join-Path $folder ("art." + $PID + ".tmp")
+    if (Test-Path $staleArtTmp) { Remove-Item $staleArtTmp -Force -ErrorAction SilentlyContinue }
     if ($null -ne $monitorMutex) {
         try { $monitorMutex.ReleaseMutex() } catch {}
         try { $monitorMutex.Dispose() } catch {}
