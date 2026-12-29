@@ -64,6 +64,19 @@ jobs:
           Copy-Item "AndroidViewer\app\build\outputs\apk\modern\debug\app-modern-debug.apk" "dist\PCDashboard\PCDashboardViewer-Android6plus.apk"
           Copy-Item "dist\PCDashboard\PCDashboardViewer-Android4.4-5.apk" "dist\PCDashboard\PCDashboardViewer.apk"
 
+      - name: Validate Python and PowerShell source
+        shell: pwsh
+        run: |
+          python -m py_compile "PCDashboard\launcher.py" "PCDashboard\spotify_nowplaying.py"
+          if ($LASTEXITCODE -ne 0) { throw "Python source validation failed." }
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "PCDashboard\monitor-v6.ps1"), [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | ForEach-Object { Write-Host $_.Message }
+            throw "PowerShell monitor script has syntax errors."
+          }
+
       - name: Install Python build dependencies
         shell: pwsh
         run: |
