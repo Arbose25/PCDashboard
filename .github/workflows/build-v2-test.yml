@@ -1,8 +1,9 @@
-name: Build PC Dashboard Beta v1.0.0 package
+name: Build PcDashboard_v1.0.0
 
 on:
   push:
-    branches: [main]
+    branches: [main, "design/minimal-landscape-dashboard"]
+    tags: ["PcDashboard_v*"]
     paths:
       - "PCDashboard/**"
       - "AndroidViewer/**"
@@ -13,10 +14,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build-v2:
+  build-release:
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -52,24 +53,38 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Build Android 4.4-compatible USB viewer APK
+      - name: Build Android USB viewer APKs
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           Push-Location AndroidViewer
-          gradle --no-daemon assembleDebug
-          if ($LASTEXITCODE -ne 0) { throw "Android viewer APK build failed." }
+          gradle --no-daemon assembleLegacyDebug assembleModernDebug
+          if ($LASTEXITCODE -ne 0) { throw "Android viewer APK builds failed." }
           Pop-Location
           New-Item -ItemType Directory -Force -Path "dist\PCDashboard" | Out-Null
-          Copy-Item "AndroidViewer\app\build\outputs\apk\debug\app-debug.apk" "dist\PCDashboard\PCDashboardViewer.apk"
+          Copy-Item "AndroidViewer\app\build\outputs\apk\legacy\debug\app-legacy-debug.apk" "dist\PCDashboard\PCDashboardViewer-Android4.4-5.apk"
+          Copy-Item "AndroidViewer\app\build\outputs\apk\modern\debug\app-modern-debug.apk" "dist\PCDashboard\PCDashboardViewer-Android6plus.apk"
+
+      - name: Validate Python and PowerShell source
+        shell: pwsh
+        run: |
+          python -m py_compile "PCDashboard\launcher.py"
+          if ($LASTEXITCODE -ne 0) { throw "Python source validation failed." }
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "PCDashboard\monitor-v6.ps1"), [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | ForEach-Object { Write-Host $_.Message }
+            throw "PowerShell monitor script has syntax errors."
+          }
 
       - name: Install Python build dependencies
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pyinstaller winsdk
+          python -m pip install pyinstaller
 
-      - name: Prepare Windows portable folder
+      - name: Prepare minimal Windows runtime folder
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -77,9 +92,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$dist\platform-tools" | Out-Null
           New-Item -ItemType Directory -Force -Path "$dist\LibreHardwareMonitor" | Out-Null
           Copy-Item "PCDashboard\monitor-v6.ps1" $dist
-          Copy-Item "PCDashboard\spotify_nowplaying.py" $dist
-          if (Test-Path "PCDashboard\index.html") { Copy-Item "PCDashboard\index.html" $dist }
-          if (Test-Path "PCDashboard\album_art.jpg") { Copy-Item "PCDashboard\album_art.jpg" $dist }
+          Copy-Item "PCDashboard\themes.json" $dist
+          Copy-Item "PCDashboard\assets" "$dist\assets" -Recurse -Force
 
       - name: Download official Android platform-tools
         shell: pwsh
@@ -108,32 +122,13 @@ jobs:
           if (!$exe) { throw "LibreHardwareMonitor.exe not found in verified upstream archive." }
           Copy-Item (Join-Path $extract "*") "dist\PCDashboard\LibreHardwareMonitor" -Recurse -Force
 
-      - name: Build Spotify helper
-        shell: pwsh
-        run: |
-          python -m PyInstaller --noconfirm --clean --onefile --console --name spotify_nowplaying --collect-all winsdk "PCDashboard\spotify_nowplaying.py"
-          Copy-Item "dist\spotify_nowplaying.exe" "dist\PCDashboard\spotify_nowplaying.exe"
-
       - name: Build Windows launcher
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin --name PCDashboard "PCDashboard\launcher.py"
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin --icon "PCDashboard\assets\pcdashboard.ico" --name PCDashboard "PCDashboard\launcher.py"
           Copy-Item "dist\PCDashboard.exe" "dist\PCDashboard\PCDashboard.exe"
 
-      - name: Add V2 setup guide
-        shell: pwsh
-        run: |
-          @'
-          PC Dashboard V2 - USB-only Windows package
-
-          This version uses a companion Android WebView APK. It does not require Wi-Fi, internet, Bluetooth, or LAN.
-          Connect Android by USB, enable USB debugging, accept the RSA authorization prompt, then launch PCDashboard.exe.
-          The Windows launcher installs PCDashboardViewer.apk over ADB and starts it. Dashboard HTML and artwork are transferred over USB.
-          Keep the complete folder together. The viewer targets Android 4.4 (API 19) and later.
-          Use the installer or portable ZIP. The Android viewer APK is installed automatically by the Windows launcher.
-          '@ | Set-Content "dist\PCDashboard\README-FIRST.txt" -Encoding UTF8
-
-      - name: Install Inno Setup
+      - name: Build Inno Setup installer
         shell: pwsh
         run: |
           choco install innosetup --yes --no-progress
@@ -145,18 +140,44 @@ jobs:
       - name: Create portable ZIP
         shell: pwsh
         run: |
-          Compress-Archive -Path "dist\PCDashboard\*" -DestinationPath "dist\PCDashboard-V2-USB-Portable-Windows-x64.zip" -Force
+          Compress-Archive -Path "dist\PCDashboard\*" -DestinationPath "dist\PcDashboard_v1.0.0-Portable-Windows-x64.zip" -Force
 
-      - name: Upload V2 test package
+      - name: Upload Portable ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PCDashboard-Beta-v1.0.0-Windows-x64
-          path: |
-            dist/PCDashboard-V2-USB-Portable-Windows-x64.zip
-            dist/PCDashboard-Beta-v1.0.0-Setup-Windows-x64.exe
-            dist/PCDashboard/PCDashboard.exe
-            dist/PCDashboard/PCDashboardViewer.apk
+          name: PcDashboard_v1.0.0-Portable-Windows-x64
+          path: dist/PcDashboard_v1.0.0-Portable-Windows-x64.zip
           if-no-files-found: error
           retention-days: 30
 
-# Beta v1.0.0 is built from the main branch by the normal workflow.
+      - name: Upload Installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PcDashboard_v1.0.0-Setup-Windows-x64
+          path: dist/PcDashboard_v1.0.0-Setup-Windows-x64.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/PcDashboard_v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          generate_release_notes: false
+          body: |
+            ## PcDashboard v1.0.0 — System Monitoring Companion
+
+            Do you have an old device laying around in your drawer, collecting dust? Don't know what to do with it? Then this application is for you! This is a lightweight system monitoring app. It will reside under or beside your monitor as a little companion and show your system usages.
+
+            If you are using Spotify, you can also see what track is playing and control tracks directly from the system monitor itself.
+
+            ### Downloads
+            - **`PcDashboard_v1.0.0-Setup-Windows-x64.exe`** — Windows installer *(recommended; includes optional "Start with Windows")*
+            - **`PcDashboard_v1.0.0-Portable-Windows-x64.zip`** — Standalone portable build *(extract and run `PCDashboard.exe`)*
+
+            Both packages include the matching **Android 4.4–5.x** and **Android 6+** viewer APKs (zero permissions required) which PcDashboard can install directly over USB.
+
+            See [README](https://github.com/Arbose25/PCDashboard#quick-setup-3-minutes) for quick 3-minute setup instructions.
+          files: |
+            dist/PcDashboard_v1.0.0-Portable-Windows-x64.zip
+            dist/PcDashboard_v1.0.0-Setup-Windows-x64.exe
