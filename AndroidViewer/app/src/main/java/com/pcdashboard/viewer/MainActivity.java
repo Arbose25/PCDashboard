@@ -1,10 +1,8 @@
 package com.pcdashboard.viewer;
 
 import android.app.Activity;
-import android.content.pm.PackageManager;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.view.View;
@@ -21,16 +19,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
-    private static final String DASHBOARD = "/sdcard/PCDashboard/index.html";
     private static final String CMD_SOCKET_NAME = "pcdashboard_cmd";
     private static final String CMD_SCHEME = "pcd://";
     private static final long CHECK_INTERVAL_MS = 1000L;
 
+    private File dashboardFile;
     private WebView webView;
     private TextView message;
     private long lastLoadedModified = -1L;
     private long lastLoadedLength = -1L;
-    private boolean permissionReady = false;
     private volatile boolean isActive = false;
 
     private LocalServerSocket serverSocket;
@@ -45,8 +42,8 @@ public class MainActivity extends Activity {
         @Override public void run() {
             if (!isActive) return;
 
-            File page = new File(DASHBOARD);
-            if (page.exists() && page.length() > 0) {
+            File page = dashboardFile;
+            if (page != null && page.exists() && page.length() > 0) {
                 long modified = page.lastModified();
                 long length = page.length();
                 if (message.getVisibility() == View.VISIBLE) {
@@ -58,7 +55,7 @@ public class MainActivity extends Activity {
                     // Clear RAM-only image cache so Android 4.4 WebView releases old artwork bitmaps
                     // and never serves stale local file:// album covers.
                     webView.clearCache(false);
-                    webView.loadUrl("file://" + DASHBOARD);
+                    webView.loadUrl("file://" + page.getAbsolutePath());
                 }
             } else {
                 lastLoadedModified = -1L;
@@ -68,6 +65,19 @@ public class MainActivity extends Activity {
             handler.postDelayed(this, CHECK_INTERVAL_MS);
         }
     };
+
+    private File resolveDashboardDir() {
+        // App-specific external files directory requires ZERO storage permissions on Android 4.4 - 15.
+        File base = getExternalFilesDir(null);
+        if (base == null) {
+            base = getFilesDir();
+        }
+        File dir = new File(base, "PCDashboard");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
 
     private void startCommandServer() {
         stopCommandServer();
@@ -183,6 +193,9 @@ public class MainActivity extends Activity {
             WindowManager.LayoutParams.FLAG_FULLSCREEN
         );
 
+        File dir = resolveDashboardDir();
+        dashboardFile = new File(dir, "index.html");
+
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF000000);
 
@@ -215,27 +228,14 @@ public class MainActivity extends Activity {
         message.setBackgroundColor(0xFF000000);
         root.addView(message, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
-
-        // Android 6+ requires runtime permission for shared-storage HTML files.
-        if (Build.VERSION.SDK_INT >= 23 &&
-            checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(
-                new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE}, 41
-            );
-        } else {
-            permissionReady = true;
-        }
     }
 
     @Override protected void onResume() {
         super.onResume();
         isActive = true;
         startCommandServer();
-        if (permissionReady) {
-            handler.removeCallbacks(refresh);
-            handler.post(refresh);
-        }
+        handler.removeCallbacks(refresh);
+        handler.post(refresh);
     }
 
     @Override protected void onPause() {
@@ -243,23 +243,6 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(refresh);
         stopCommandServer();
         super.onPause();
-    }
-
-    @Override public void onRequestPermissionsResult(
-        int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == 41) {
-            if (grantResults.length > 0 &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                permissionReady = true;
-                if (isActive) {
-                    handler.removeCallbacks(refresh);
-                    handler.post(refresh);
-                }
-            } else {
-                showMessage("Storage permission is required to display the USB dashboard.\nPlease grant storage access in Android app settings.");
-            }
-        }
     }
 
     private void showMessage(String text) {

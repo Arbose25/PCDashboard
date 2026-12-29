@@ -19,12 +19,14 @@ android {
         legacy {
             dimension 'androidCompatibility'
             minSdk 19
+            targetSdk 28
             applicationIdSuffix '.legacy'
             versionNameSuffix '-android4'
         }
         modern {
             dimension 'androidCompatibility'
             minSdk 23
+            targetSdk 34
             applicationIdSuffix '.modern'
             versionNameSuffix '-android6'
         }

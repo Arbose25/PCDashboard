@@ -18,6 +18,7 @@ PrivilegesRequired=admin
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=PCDashboard\assets\pcdashboard.ico
 UninstallDisplayIcon={app}\PCDashboard.exe
 DisableProgramGroupPage=yes
 

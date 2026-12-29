@@ -124,7 +124,7 @@ jobs:
       - name: Build Windows launcher
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin --name PCDashboard "PCDashboard\launcher.py"
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin --icon "PCDashboard\assets\pcdashboard.ico" --name PCDashboard "PCDashboard\launcher.py"
           Copy-Item "dist\PCDashboard.exe" "dist\PCDashboard\PCDashboard.exe"
 
       - name: Add quick setup guide

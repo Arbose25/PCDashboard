@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import ctypes
 import json
 import os
@@ -7,6 +8,7 @@ import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -27,8 +29,6 @@ TRAY_TOOLTIP = "PcDashboard \u2014 System Monitor"
 STARTUP_TASK_NAME = "PCDashboardAutoStart"
 REFRESH_EVENT_NAME = "Local\\PCDashboardRefresh"
 LHM_PORT = 8085
-TABLET_FOLDER = "/sdcard/PCDashboard"
-TABLET_INDEX = TABLET_FOLDER + "/index.html"
 
 DEFAULT_SETTINGS = {
     "android_theme": "monochrome",
@@ -82,9 +82,18 @@ def app_dir() -> Path:
 
 
 ROOT = app_dir()
+ASSETS_DIR = ROOT / "assets"
+ICON_ICO = ASSETS_DIR / "pcdashboard.ico"
 THEMES_FILE = ROOT / "themes.json"
 SETTINGS_FILE = ROOT / "settings.json"
 INSTALLED_MARKER = ROOT / ".installed"
+
+# Release any directory handle held by the launcher's own working directory
+# so the app folder can always be deleted cleanly once closed.
+try:
+    os.chdir(tempfile.gettempdir())
+except Exception:
+    pass
 
 
 def is_installed_build() -> bool:
@@ -206,7 +215,13 @@ def apply_dwm_titlebar_theme(root: tk.Tk, bg_hex: str, border_hex: str, text_hex
 
 
 def build_window_icon(root: tk.Tk) -> tk.PhotoImage | None:
-    """Create a crisp monochrome circular-gauge window icon (replaces Tk feather icon)."""
+    """Use the bundled multi-size Windows .ico for taskbar and titlebar; fallback to crisp gauge."""
+    if os.name == "nt" and ICON_ICO.is_file():
+        try:
+            root.iconbitmap(default=str(ICON_ICO))
+            return None
+        except Exception:
+            pass
     try:
         size = 32
         img = tk.PhotoImage(width=size, height=size)
@@ -218,7 +233,6 @@ def build_window_icon(root: tk.Tk) -> tk.PhotoImage | None:
                 dx, dy = x - cx, y - cy
                 dist = (dx * dx + dy * dy) ** 0.5
                 if abs(dx) > 13.5 or abs(dy) > 13.5:
-                    # Slightly rounded corners
                     row_colors.append("#000000")
                 elif 8.4 <= dist <= 11.4:
                     row_colors.append("#FFFFFF" if not (dx < -1.0 and dy > 1.0) else "#3C3C3C")
@@ -341,26 +355,162 @@ def run_capture(args: list[str], timeout: int = 8, cwd: str | None = None) -> su
     )
 
 
-def kill_processes_in_root() -> None:
-    """Terminate any lingering helper executables (adb, LHM, monitor PS) started from ROOT."""
+_JOB_HANDLE = None
+
+
+def _ensure_kill_job():
+    """Create a Win32 Job Object that auto-kills child processes if PcDashboard exits or crashes."""
+    global _JOB_HANDLE
     if os.name != "nt":
-        return
-    root_norm = str(ROOT.resolve()).lower().rstrip("\\")
-    escaped_root = root_norm.replace("'", "''")
-    ps_cmd = (
-        f"$r = '{escaped_root}'; "
-        "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | "
-        "Where-Object { "
-        "  $_.ProcessId -ne $PID -and $_.Name -in @('adb.exe','LibreHardwareMonitor.exe','powershell.exe') -and ("
-        "    ($_.ExecutablePath -and $_.ExecutablePath.ToLower().StartsWith($r)) -or "
-        "    ($_.Name -eq 'powershell.exe' -and $_.CommandLine -and $_.CommandLine.ToLower().Contains('monitor-v6.ps1'))"
-        "  ) "
-        "} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
-    )
+        return None
+    if _JOB_HANDLE is not None:
+        return _JOB_HANDLE
     try:
-        run_capture(["powershell.exe", "-NoLogo", "-NoProfile", "-Command", ps_cmd], timeout=6)
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+
+        class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+            )]
+
+        class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000) | JOB_OBJECT_LIMIT_BREAKAWAY_OK (0x0800)
+        info.BasicLimitInformation.LimitFlags = 0x2000 | 0x0800
+        if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            kernel32.CloseHandle(job)
+            return None
+        _JOB_HANDLE = job
+        return job
+    except Exception:
+        return None
+
+
+def _assign_proc_to_job(proc: subprocess.Popen | None) -> None:
+    if os.name != "nt" or proc is None:
+        return
+    job = _ensure_kill_job()
+    if not job:
+        return
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.OpenProcess(0x0101, False, proc.pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+        if handle:
+            try:
+                kernel32.AssignProcessToJobObject(job, handle)
+            finally:
+                kernel32.CloseHandle(handle)
     except Exception:
         pass
+
+
+def kill_processes_in_root() -> int:
+    """Fast native Win32 sweep (zero PowerShell spawn) killing any exe inside ROOT except self."""
+    if os.name != "nt":
+        return 0
+    killed = 0
+    try:
+        kernel32 = ctypes.windll.kernel32
+        TH32CS_SNAPPROCESS = 0x00000002
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        PROCESS_TERMINATE = 0x0001
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+        root_prefix = str(ROOT.resolve()).lower().rstrip("\\") + "\\"
+        self_pid = os.getpid()
+
+        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return 0
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+            buf = ctypes.create_unicode_buffer(1024)
+            while ok:
+                pid = entry.th32ProcessID
+                if pid and pid != self_pid:
+                    h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, False, pid)
+                    if h:
+                        try:
+                            size = wintypes.DWORD(len(buf))
+                            if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                                path_low = buf.value.lower()
+                                if path_low.startswith(root_prefix):
+                                    if kernel32.TerminateProcess(h, 1):
+                                        killed += 1
+                        finally:
+                            kernel32.CloseHandle(h)
+                ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snap)
+    except Exception:
+        pass
+    return killed
 
 
 def get_startup_task_enabled() -> bool:
@@ -1112,7 +1262,19 @@ class WindowsTrayIcon:
             return
 
         self._hwnd = hwnd
-        self._hicon = self._create_monochrome_icon()
+        self._hicon = None
+        if ICON_ICO.is_file():
+            try:
+                user32.LoadImageW.argtypes = [
+                    wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                    ctypes.c_int, ctypes.c_int, wintypes.UINT,
+                ]
+                user32.LoadImageW.restype = wintypes.HICON
+                self._hicon = user32.LoadImageW(None, str(ICON_ICO), 1, 16, 16, 0x0010)  # IMAGE_ICON, LR_LOADFROMFILE
+            except Exception:
+                self._hicon = None
+        if not self._hicon:
+            self._hicon = self._create_monochrome_icon()
         if self._hicon:
             self._owns_icon = True
         else:
@@ -1189,6 +1351,9 @@ class DashboardApp:
         self._apk_installing = False
         self._apk_status_var = tk.StringVar(value="Select an APK version to install over USB.")
         self._device_info_cache: dict[str, tuple[int, str]] = {}
+        self._device_model_cache: dict[str, str] = {}
+        self._device_display_to_serial: dict[str, str] = {}
+        self._adb_server_started = False
 
         self.status_vars = {
             "lhm": tk.StringVar(value="Not started"),
@@ -1228,9 +1393,10 @@ class DashboardApp:
         self._render_shell()
         self.root.bind("<Unmap>", self._on_unmap)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        atexit.register(lambda: self.stop_processes(kill_adb=True))
         self.refresh_devices()
-        self.root.after(150, self._process_events)
-        self.root.after(5000, self._scheduled_device_refresh)
+        self.root.after(200, self._process_events)
+        self.root.after(10000, self._scheduled_device_refresh)
 
         if autostart_launch and self.settings["start_minimized_on_autostart"] and self._tray_available:
             self.root.after(200, self.hide_to_tray)
@@ -1510,14 +1676,15 @@ class DashboardApp:
             dev_row, text="ANDROID DEVICE", bg=t["card"], fg=t["sub"],
             font=("Segoe UI", 9, "bold"),
         ).pack(side="left", padx=(2, 0))
+        disp_values = [self._format_device_label(d) for d in self.devices_list]
         self.device_combo = ttk.Combobox(
             dev_row, state="readonly", style="PC.TCombobox",
-            font=("Segoe UI", 9), values=self.devices_list,
+            font=("Segoe UI", 9), values=disp_values,
         )
         if self.selected_device and self.selected_device in self.devices_list:
-            self.device_combo.set(self.selected_device)
+            self.device_combo.set(self._format_device_label(self.selected_device))
         elif self.devices_list:
-            self.device_combo.set(self.devices_list[0])
+            self.device_combo.set(self._format_device_label(self.devices_list[0]))
         self.device_combo.bind("<<ComboboxSelected>>", self._on_device_selected)
         self.device_combo.pack(side="left", fill="x", expand=True, padx=14)
         RoundedButton(
@@ -1933,10 +2100,10 @@ class DashboardApp:
         dev_card.pack(fill="x", pady=(0, 12))
         dr = dev_card.inner
         tk.Label(dr, text="TARGET DEVICE", bg=t["card"], fg=t["sub"], font=("Segoe UI", 9, "bold")).pack(side="left", padx=(2, 10))
-        dev_label = self.selected_device if self.selected_device else "No device connected"
+        dev_label = self._format_device_label(self.selected_device) if self.selected_device else "No device connected"
         if self.selected_device and self.selected_device in self._device_info_cache:
             api, ver = self._device_info_cache[self.selected_device]
-            dev_label = f"{self.selected_device}  (Android {ver}, API {api})"
+            dev_label = f"{self._format_device_label(self.selected_device)}  (Android {ver}, API {api})"
         tk.Label(dr, text=dev_label, bg=t["card"], fg=t["text"], font=("Segoe UI", 9)).pack(side="left", fill="x", expand=True)
         RoundedButton(
             dr, text="Refresh", command=lambda: (self.refresh_devices(), self._show_page("install_apk")),
@@ -2000,6 +2167,42 @@ class DashboardApp:
             font=("Segoe UI", 9), wraplength=580, justify="left", anchor="w",
         ).pack(fill="x", pady=(8, 0))
 
+    def _get_device_model(self, device: str) -> str:
+        if not device:
+            return ""
+        if device in self._device_model_cache:
+            return self._device_model_cache[device]
+        model = ""
+        try:
+            res = run_capture([str(self.adb), "-s", device, "shell", "getprop", "ro.product.model"], timeout=6)
+            raw = res.stdout.strip()
+            if raw and "error" not in raw.lower() and "unauthorized" not in raw.lower():
+                model = raw
+        except Exception:
+            pass
+        if model:
+            self._device_model_cache[device] = model
+        return model
+
+    def _format_device_label(self, device: str) -> str:
+        if not device:
+            return ""
+        model = self._device_model_cache.get(device, "")
+        label = f"{model} [{device}]" if model else f"[{device}]"
+        self._device_display_to_serial[label] = device
+        return label
+
+    def _resolve_selected_serial(self) -> str:
+        if self.device_combo and self.device_combo.winfo_exists():
+            raw = self.device_combo.get().strip()
+            if raw in self._device_display_to_serial:
+                return self._device_display_to_serial[raw]
+            if "[" in raw and raw.endswith("]"):
+                return raw.rsplit("[", 1)[1][:-1].strip()
+            if raw:
+                return raw
+        return self.selected_device.strip()
+
     def _query_device_info(self, device: str) -> tuple[int, str]:
         if device in self._device_info_cache:
             return self._device_info_cache[device]
@@ -2050,7 +2253,7 @@ class DashboardApp:
         wrap.pack(fill="both", expand=True, padx=20, pady=18)
 
         tk.Label(wrap, text="NEW DEVICE DETECTED", bg=t["bg"], fg=t["accent"], font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x")
-        tk.Label(wrap, text=f"{device}  (Android {ver}, API {api})", bg=t["bg"], fg=t["text"], font=("Segoe UI", 12, "bold"), anchor="w").pack(fill="x", pady=(2, 6))
+        tk.Label(wrap, text=f"{self._format_device_label(device)}  (Android {ver}, API {api})", bg=t["bg"], fg=t["text"], font=("Segoe UI", 11, "bold"), anchor="w", wraplength=395).pack(fill="x", pady=(2, 6))
         tk.Label(
             wrap,
             text="Which PcDashboard viewer APK would you like to install? You can always install or switch versions later from Menu \u2192 Install APK.",
@@ -2136,7 +2339,7 @@ class DashboardApp:
                         str(self.adb), "-s", device, "shell", "am", "start",
                         "-n", f"{pkg_name}/com.pcdashboard.viewer.MainActivity",
                     ], timeout=15)
-                self.post("apk_done", f"OK|Installed {apk_path.name} on {device}.")
+                self.post("apk_done", f"OK|Installed {apk_path.name} on {self._format_device_label(device)}.")
             except Exception as exc:
                 self.post("apk_done", f"ERR|{exc}")
 
@@ -2271,7 +2474,7 @@ class DashboardApp:
 
     def _on_device_selected(self, _e=None) -> None:
         if self.device_combo is not None:
-            self.selected_device = self.device_combo.get().strip()
+            self.selected_device = self._resolve_selected_serial()
 
     # ------------------------------------------------------------------
     # STATUS HELPERS & TRAY
@@ -2395,7 +2598,8 @@ class DashboardApp:
             if self.start_button and self.start_button.winfo_exists():
                 self.start_button.set_state("normal")
             self.post("message", "The monitoring script stopped. Check monitor.log for details.")
-        self.root.after(250, self._process_events)
+        # Slow polling down while hidden to tray to minimize idle CPU usage.
+        self.root.after(1200 if self._hidden_to_tray else 400, self._process_events)
 
     # ------------------------------------------------------------------
     # ADB, LHM, AND MONITORING LIFECYCLE
@@ -2411,8 +2615,13 @@ class DashboardApp:
             self.message_var.set("ADB platform-tools were not found in the application folder.")
             return
         try:
-            run_capture([str(self.adb), "start-server"])
+            if not self._adb_server_started:
+                run_capture([str(self.adb), "start-server"])
+                self._adb_server_started = True
             result = run_capture([str(self.adb), "devices"])
+            if result.returncode != 0:
+                run_capture([str(self.adb), "start-server"])
+                result = run_capture([str(self.adb), "devices"])
             devices = []
             unauthorized = False
             for line in result.stdout.splitlines()[1:]:
@@ -2421,14 +2630,17 @@ class DashboardApp:
                     devices.append(parts[0])
                 elif len(parts) >= 2 and parts[1] == "unauthorized":
                     unauthorized = True
+            for d in devices:
+                self._get_device_model(d)
             self.devices_list = devices
+            disp_values = [self._format_device_label(d) for d in devices]
             if self.device_combo and self.device_combo.winfo_exists():
-                self.device_combo["values"] = devices
+                self.device_combo["values"] = disp_values
             if devices:
                 chosen = self.selected_device if self.selected_device in devices else devices[0]
                 self.selected_device = chosen
                 if self.device_combo and self.device_combo.winfo_exists():
-                    self.device_combo.set(chosen)
+                    self.device_combo.set(self._format_device_label(chosen))
                 self.status_vars["adb"].set(f"{len(devices)} device(s) ready")
                 self._set_dot("adb", "active")
                 if not self.running and not self.starting:
@@ -2459,9 +2671,9 @@ class DashboardApp:
             self.message_var.set(str(exc))
 
     def _scheduled_device_refresh(self) -> None:
-        if not self.running and not self.starting:
+        if not self.running and not self.starting and not self._hidden_to_tray:
             self.refresh_devices()
-        self.root.after(5000, self._scheduled_device_refresh)
+        self.root.after(10000, self._scheduled_device_refresh)
 
     def _server_ready(self) -> bool:
         try:
@@ -2498,6 +2710,7 @@ class DashboardApp:
             [str(exe)], cwd=str(exe.parent),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
+        _assign_proc_to_job(self.lhm_proc)
         self.owns_lhm = True
         self.post("status", "lhm|Starting LibreHardwareMonitor...")
 
@@ -2523,8 +2736,7 @@ class DashboardApp:
     def start_all(self) -> None:
         if self.running or self.starting:
             return
-        if self.device_combo and self.device_combo.winfo_exists():
-            self.selected_device = self.device_combo.get().strip() or self.selected_device
+        self.selected_device = self._resolve_selected_serial()
         device = self.selected_device.strip()
         if not device:
             messagebox.showwarning(APP_NAME, "Connect and authorize an Android device first, then press Refresh.")
@@ -2549,11 +2761,40 @@ class DashboardApp:
                 raise RuntimeError("The selected Android device is not authorized or is disconnected.")
 
             selected_viewer, self.viewer_package = self._select_viewer_apk(device)
+            if not selected_viewer.is_file():
+                raise RuntimeError(f"Missing Android viewer APK: {selected_viewer.name}")
+
+            # Ensure the viewer APK is installed first so its permission-free external files dir exists.
+            install = run_capture([
+                str(self.adb), "-s", device, "install", "-r", str(selected_viewer)
+            ], timeout=90)
+            install_output = (install.stdout + "\n" + install.stderr).lower()
+            if install.returncode != 0 and (
+                "inconsistent certificates" in install_output
+                or "signatures do not match" in install_output
+                or "update incompatible" in install_output
+            ):
+                run_capture([
+                    str(self.adb), "-s", device, "uninstall", self.viewer_package
+                ], timeout=30)
+                install = run_capture([
+                    str(self.adb), "-s", device, "install", str(selected_viewer)
+                ], timeout=90)
+
+            if install.returncode != 0 or "success" not in (install.stdout + install.stderr).lower():
+                raise RuntimeError(
+                    "Could not install the Android USB viewer APK.\n"
+                    + install.stdout + "\n" + install.stderr
+                )
+
+            remote_dir = f"/sdcard/Android/data/{self.viewer_package}/files/PCDashboard"
+            run_capture([str(self.adb), "-s", device, "shell", "mkdir", "-p", remote_dir], timeout=10)
 
             env = os.environ.copy()
             env["PCDASHBOARD_ROOT"] = str(ROOT)
             env["PCDASHBOARD_ADB"] = str(self.adb)
             env["PCDASHBOARD_DEVICE"] = device
+            env["PCDASHBOARD_ANDROID_PKG"] = self.viewer_package
 
             powershell = shutil.which("powershell.exe")
             if not powershell:
@@ -2577,9 +2818,10 @@ class DashboardApp:
                     powershell, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass",
                     "-File", str(self.monitor_script),
                 ],
-                cwd=str(ROOT), env=env, stdout=self.log_handle,
+                cwd=os.environ.get("TEMP") or None, env=env, stdout=self.log_handle,
                 stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            _assign_proc_to_job(self.monitor_proc)
             self.post("status", "monitor|Starting monitoring loop...")
 
             deadline = time.time() + 25
@@ -2594,34 +2836,11 @@ class DashboardApp:
 
             push = run_capture([
                 str(self.adb), "-s", device, "push",
-                str(self.html_file), TABLET_INDEX,
+                str(self.html_file), f"{remote_dir}/index.html",
             ], timeout=20)
             if push.returncode != 0:
                 raise RuntimeError("Could not transfer index.html to the Android device:\n" + push.stderr)
-            self.post("status", "adb|Connected: " + device)
-            if not selected_viewer.is_file():
-                raise RuntimeError(f"Missing Android viewer APK: {selected_viewer.name}")
-            install = run_capture([
-                str(self.adb), "-s", device, "install", "-r", str(selected_viewer)
-            ], timeout=90)
-            install_output = (install.stdout + "\n" + install.stderr).lower()
-            if install.returncode != 0 and (
-                "inconsistent certificates" in install_output
-                or "signatures do not match" in install_output
-                or "update incompatible" in install_output
-            ):
-                run_capture([
-                    str(self.adb), "-s", device, "uninstall", self.viewer_package
-                ], timeout=30)
-                install = run_capture([
-                    str(self.adb), "-s", device, "install", str(selected_viewer)
-                ], timeout=90)
-
-            if install.returncode != 0 or "success" not in (install.stdout + install.stderr).lower():
-                raise RuntimeError(
-                    "Could not install the Android USB viewer APK.\n"
-                    + install.stdout + "\n" + install.stderr
-                )
+            self.post("status", "adb|Connected: " + self._format_device_label(device))
 
             opened = run_capture([
                 str(self.adb), "-s", device, "shell", "am", "start",
@@ -2639,9 +2858,7 @@ class DashboardApp:
             self.stop_processes(kill_adb=False)
 
     def open_android_dashboard(self) -> None:
-        device = self.selected_device.strip()
-        if self.device_combo and self.device_combo.winfo_exists():
-            device = self.device_combo.get().strip() or device
+        device = self._resolve_selected_serial()
         if not device:
             messagebox.showinfo(APP_NAME, "No Android device selected.")
             return
@@ -2686,26 +2903,35 @@ class DashboardApp:
             self.log_handle = None
 
         if self.lhm_proc and self.lhm_proc.poll() is None and self.owns_lhm:
+            # Try graceful close first so LibreHardwareMonitor unloads its WinRing0 kernel driver cleanly.
             if os.name == "nt":
                 try:
-                    run_capture(["taskkill", "/T", "/F", "/PID", str(self.lhm_proc.pid)], timeout=6)
+                    run_capture(["taskkill", "/T", "/PID", str(self.lhm_proc.pid)], timeout=4)
+                    self.lhm_proc.wait(timeout=2.5)
                 except Exception:
-                    self.lhm_proc.terminate()
+                    try:
+                        run_capture(["taskkill", "/T", "/F", "/PID", str(self.lhm_proc.pid)], timeout=6)
+                    except Exception:
+                        self.lhm_proc.terminate()
             else:
                 self.lhm_proc.terminate()
             try:
-                self.lhm_proc.wait(timeout=4)
+                self.lhm_proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self.lhm_proc.kill()
         self.lhm_proc = None
         self.owns_lhm = False
 
         if kill_adb:
+            self._adb_server_started = False
             if self.adb.is_file():
                 try:
                     run_capture([str(self.adb), "kill-server"], timeout=5)
                 except Exception:
                     pass
+            kill_processes_in_root()
+            time.sleep(0.2)
+            # Final sweep catches any racing adb.exe or child helper spawning during shutdown.
             kill_processes_in_root()
 
     def stop_all(self) -> None:

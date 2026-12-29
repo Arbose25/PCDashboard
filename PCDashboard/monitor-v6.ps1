@@ -30,6 +30,17 @@ try {
 catch {}
 
 $device = $env:PCDASHBOARD_DEVICE
+$viewerPkg = $env:PCDASHBOARD_ANDROID_PKG
+if ([string]::IsNullOrWhiteSpace($viewerPkg)) {
+    try {
+        $pkgs = (& $adb -s $device shell pm list packages com.pcdashboard.viewer 2>$null) -join "`n"
+        if ($pkgs -match 'com\.pcdashboard\.viewer\.modern') { $viewerPkg = "com.pcdashboard.viewer.modern" }
+        elseif ($pkgs -match 'com\.pcdashboard\.viewer\.legacy') { $viewerPkg = "com.pcdashboard.viewer.legacy" }
+    }
+    catch {}
+}
+if ([string]::IsNullOrWhiteSpace($viewerPkg)) { $viewerPkg = "com.pcdashboard.viewer.legacy" }
+$remoteDir = "/sdcard/Android/data/$viewerPkg/files/PCDashboard"
 
 $spotifyTitle = "Nothing playing"
 $spotifyArtist = "Open Spotify to start"
@@ -86,9 +97,9 @@ if ($LASTEXITCODE -ne 0 -or "$state".Trim() -ne "device") {
     exit 1
 }
 
-& $adb -s $device shell mkdir -p /sdcard/PCDashboard | Out-Null
+& $adb -s $device shell mkdir -p $remoteDir | Out-Null
 
-Write-Host "Android device connected: $device"
+Write-Host "Android device connected: $device ($viewerPkg)"
 Write-Host "Starting low-overhead monitoring (5s interval, native WinRT Spotify)..."
 Write-Host "Press CTRL+C to stop."
 
@@ -1295,11 +1306,11 @@ $spotifyRowHTML
         if ($spotifyData.artwork_name -and ($spotifyData.artwork_updated -or -not $artPushedToDevice)) {
             $localArtPath = Join-Path $folder $spotifyData.artwork_name
             if (Test-Path $localArtPath) {
-                $remoteArtPath = "/sdcard/PCDashboard/" + $spotifyData.artwork_name
+                $remoteArtPath = "$remoteDir/" + $spotifyData.artwork_name
                 if (Invoke-AdbQuiet "-s `"$device`" push `"$localArtPath`" `"$remoteArtPath`"" 10000) {
                     $artPushedToDevice = $true
                     if ($prevDeviceArtName -and $prevDeviceArtName -ne $spotifyData.artwork_name) {
-                        $null = Invoke-AdbQuiet "-s `"$device`" shell rm -f /sdcard/PCDashboard/$prevDeviceArtName" 5000
+                        $null = Invoke-AdbQuiet "-s `"$device`" shell rm -f $remoteDir/$prevDeviceArtName" 5000
                         $prevDeviceArtName = $null
                     }
                 }
@@ -1312,7 +1323,7 @@ $spotifyRowHTML
             foreach ($dogFile in @("baobao_happy.png", "baobao_fine.png", "baobao_sad.png")) {
                 $localDog = Join-Path $assetsDir $dogFile
                 if (Test-Path $localDog) {
-                    if (-not (Invoke-AdbQuiet "-s `"$device`" push `"$localDog`" `"/sdcard/PCDashboard/$dogFile`"" 8000)) {
+                    if (-not (Invoke-AdbQuiet "-s `"$device`" push `"$localDog`" `"$remoteDir/$dogFile`"" 8000)) {
                         $allDogsOk = $false
                     }
                 }
@@ -1322,7 +1333,7 @@ $spotifyRowHTML
 
         [System.IO.File]::WriteAllText($tempFile, $html, $utf8NoBom)
         Move-Item -Path $tempFile -Destination $htmlFile -Force
-        $null = Invoke-AdbQuiet "-s `"$device`" push `"$htmlFile`" /sdcard/PCDashboard/index.html" 8000
+        $null = Invoke-AdbQuiet "-s `"$device`" push `"$htmlFile`" `"$remoteDir/index.html`"" 8000
 
         if ($cycleCount -eq 1 -or ($cycleCount % 12) -eq 0) {
             Write-Host "Status $time | CPU: $cpuText% ($cpuTempDisplay) | GPU: $gpuText% ($gpuTempDisplay) | RAM: $ramText% | Disk: $diskText%"
