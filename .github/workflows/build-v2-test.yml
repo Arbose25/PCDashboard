@@ -91,6 +91,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$dist\platform-tools" | Out-Null
           New-Item -ItemType Directory -Force -Path "$dist\LibreHardwareMonitor" | Out-Null
           Copy-Item "PCDashboard\monitor-v6.ps1" $dist
+          Copy-Item "PCDashboard\themes.json" $dist
           if (Test-Path "PCDashboard\index.html") { Copy-Item "PCDashboard\index.html" $dist }
           if (Test-Path "PCDashboard\album_art.jpg") { Copy-Item "PCDashboard\album_art.jpg" $dist }
 
@@ -161,7 +162,7 @@ jobs:
           name: PCDashboard-V2-USB-Windows-x64
           path: |
             dist/PCDashboard-V2-USB-Portable-Windows-x64.zip
-            dist/PCDashboard-Setup-Windows-x64.exe
+            dist/PCDashboard-V2-Setup-Windows-x64.exe
             dist/PCDashboard/PCDashboard.exe
             dist/PCDashboard/PCDashboardViewer.apk
             dist/PCDashboard/PCDashboardViewer-Android4.4-5.apk

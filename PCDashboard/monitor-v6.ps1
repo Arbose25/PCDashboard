@@ -11,12 +11,15 @@ $htmlFile = Join-Path $folder "index.html"
 $tempFile = Join-Path $folder ("index." + $PID + ".tmp.html")
 $artworkMetaFile = Join-Path $folder "album_art.meta"
 $tempMetaFile = Join-Path $folder ("album_art.meta." + $PID + ".tmp")
+$themesFile = Join-Path $folder "themes.json"
+$settingsFile = Join-Path $folder "settings.json"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $invCulture = [System.Globalization.CultureInfo]::InvariantCulture
 $pollIntervalMs = 5000
 $lhmUrl = "http://127.0.0.1:8085/data.json"
 $cmdPort = 38421
 $cmdSocketName = "pcdashboard_cmd"
+$refreshEventName = "Local\PCDashboardRefresh"
 
 # Run at BelowNormal priority so monitoring never contends with foreground apps/games.
 try {
@@ -324,9 +327,16 @@ namespace PCDashboard {
             }
         }
 
-        public bool WaitForCommand(int timeoutMs) {
+        public bool WaitForCommand(int timeoutMs, WaitHandle extraWake) {
             if (!_queue.IsEmpty) return true;
-            return _signal.WaitOne(Math.Max(50, timeoutMs));
+            int waitMs = Math.Max(50, timeoutMs);
+            if (extraWake == null) return _signal.WaitOne(waitMs);
+            int hit = WaitHandle.WaitAny(new WaitHandle[] { _signal, extraWake }, waitMs);
+            return hit == 0;
+        }
+
+        public bool WaitForCommand(int timeoutMs) {
+            return WaitForCommand(timeoutMs, null);
         }
 
         public bool TryDequeue(out string cmd) {
@@ -364,6 +374,97 @@ if ($cmdClientReady -and $adbForwardActive) {
         $cmdClient = $null
     }
 }
+
+$refreshEvent = $null
+try {
+    $createdEvt = $false
+    $refreshEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $refreshEventName, [ref]$createdEvt)
+}
+catch {
+    $refreshEvent = $null
+}
+
+# ------------------------------------------
+# THEMES & LIVE SETTINGS LOADER (0% OVERHEAD)
+# ------------------------------------------
+
+$fallbackTheme = @{
+    bg = "#000000"; card = "#090909"; border = "#303030"
+    gauge = "#FFFFFF"; track = "#292929"; text = "#F5F5F5"; sub = "#AAAAAA"; muted = "#6E6E6E"
+    ctrl_bg = "#161616"; ctrl_active_bg = "#1A1A1A"; ctrl_active_border = "#555555"
+    art_bg = "#161616"; tap_highlight = "rgba(255,255,255,0.22)"
+    dynamic_temp = $false; temp_warm = "#FFB000"; temp_hot = "#FF3B4E"; temp_warm_c = 65; temp_hot_c = 80
+}
+
+$themesCatalog = @{}
+try {
+    if (Test-Path $themesFile) {
+        $themesObj = (Get-Content -Path $themesFile -Raw -Encoding UTF8) | ConvertFrom-Json -ErrorAction Stop
+        if ($null -ne $themesObj.themes) {
+            foreach ($prop in $themesObj.themes.PSObject.Properties) {
+                $t = @{}
+                foreach ($k in $fallbackTheme.Keys) { $t[$k] = $fallbackTheme[$k] }
+                foreach ($tp in $prop.Value.PSObject.Properties) { $t[$tp.Name] = $tp.Value }
+                $themesCatalog[$prop.Name] = $t
+            }
+        }
+    }
+}
+catch {}
+
+$appSettings = @{
+    android_theme = "monochrome"
+    refresh_seconds = 5
+    temp_unit = "C"
+    show_spotify = $true
+}
+$lastSettingsTicks = -1L
+
+function Update-SettingsIfChanged {
+    try {
+        if (-not (Test-Path $settingsFile)) { return }
+        $ticks = [System.IO.File]::GetLastWriteTimeUtc($settingsFile).Ticks
+        if ($ticks -eq $script:lastSettingsTicks) { return }
+        $script:lastSettingsTicks = $ticks
+        $obj = ([System.IO.File]::ReadAllText($settingsFile, $utf8NoBom)) | ConvertFrom-Json -ErrorAction Stop
+        if ($null -ne $obj.android_theme) {
+            $script:appSettings.android_theme = [string]$obj.android_theme
+        }
+        if ($null -ne $obj.refresh_seconds) {
+            $iv = [int]$obj.refresh_seconds
+            $script:appSettings.refresh_seconds = [math]::Max(2, [math]::Min(30, $iv))
+            $script:pollIntervalMs = $script:appSettings.refresh_seconds * 1000
+        }
+        if ($null -ne $obj.temp_unit) {
+            $u = ([string]$obj.temp_unit).ToUpperInvariant()
+            $script:appSettings.temp_unit = if ($u -eq "F") { "F" } else { "C" }
+        }
+        if ($null -ne $obj.show_spotify) {
+            $script:appSettings.show_spotify = [bool]$obj.show_spotify
+        }
+    }
+    catch {}
+}
+
+function Get-ActiveTheme {
+    $key = [string]$script:appSettings.android_theme
+    if ($script:themesCatalog.ContainsKey($key)) {
+        return $script:themesCatalog[$key]
+    }
+    if ($script:themesCatalog.ContainsKey("monochrome")) {
+        return $script:themesCatalog["monochrome"]
+    }
+    return $script:fallbackTheme
+}
+
+function Get-TempArcColor($theme, [double]$tempC, [bool]$valid) {
+    if (-not $valid -or -not [bool]$theme.dynamic_temp) { return [string]$theme.gauge }
+    if ($tempC -ge [double]$theme.temp_hot_c) { return [string]$theme.temp_hot }
+    if ($tempC -ge [double]$theme.temp_warm_c) { return [string]$theme.temp_warm }
+    return [string]$theme.gauge
+}
+
+Update-SettingsIfChanged
 
 # ------------------------------------------
 # NATIVE IN-PROCESS SPOTIFY (WINRT GSMTC)
@@ -643,7 +744,7 @@ function Get-SpotifyStatus {
 # on Android 4.4.2 (Chromium 30), Android 6+, and desktop browsers.
 # ------------------------------------------
 
-function Make-Graph($value, $color = "#FFFFFF", $displayText = $null) {
+function Make-Graph($value, $color = "#FFFFFF", $trackColor = "#292929", $displayText = $null) {
     $latest = [math]::Max(0, [math]::Min(100, [double]$value))
     $radius = 48
     $circumference = 2 * [math]::PI * $radius
@@ -664,7 +765,7 @@ function Make-Graph($value, $color = "#FFFFFF", $displayText = $null) {
         $progressArc = "<circle cx=`"60`" cy=`"60`" r=`"$radius`" fill=`"none`" stroke=`"$color`" stroke-width=`"9`" stroke-linecap=`"round`" stroke-dasharray=`"$dashStr $gapStr`" transform=`"rotate(-90 60 60)`"/>"
     }
 
-    return "<div class=`"gauge-box`"><svg class=`"gauge-svg`" viewBox=`"0 0 120 120`" width=`"82`" height=`"82`" xmlns=`"http://www.w3.org/2000/svg`"><circle cx=`"60`" cy=`"60`" r=`"$radius`" fill=`"none`" stroke=`"#292929`" stroke-width=`"9`"/>$progressArc</svg><div class=`"gauge-label`"><span class=`"$labelClass`">$displayText</span></div></div>"
+    return "<div class=`"gauge-box`"><svg class=`"gauge-svg`" viewBox=`"0 0 120 120`" width=`"82`" height=`"82`" xmlns=`"http://www.w3.org/2000/svg`"><circle cx=`"60`" cy=`"60`" r=`"$radius`" fill=`"none`" stroke=`"$trackColor`" stroke-width=`"9`"/>$progressArc</svg><div class=`"gauge-label`"><span class=`"$labelClass`">$displayText</span></div></div>"
 }
 
 # ------------------------------------------
@@ -853,6 +954,10 @@ try {
     while ($true) {
         $cycleStopwatch.Restart()
         $cycleCount++
+        Update-SettingsIfChanged
+        $theme = Get-ActiveTheme
+        $tempUnit = [string]$appSettings.temp_unit
+        $showSpotify = [bool]$appSettings.show_spotify
 
         # Fetch raw LHM JSON via persistent WebClient (~2ms) and scan cached SensorIds (<0.2ms, zero parse!)
         $lhmRaw = Fetch-LHMSnapshot
@@ -937,61 +1042,90 @@ try {
         $date = $now.ToString("ddd, dd MMM yyyy")
 
         # SPOTIFY NOW PLAYING (in-process native WinRT, ~1ms warm poll)
-        $spotifyData = Get-SpotifyStatus
-        $spotifyTitle = [string]$spotifyData.title
-        $spotifyArtist = [string]$spotifyData.artist
-        $spotifyStatus = [string]$spotifyData.status
+        if ($showSpotify) {
+            $spotifyData = Get-SpotifyStatus
+            $spotifyTitle = [string]$spotifyData.title
+            $spotifyArtist = [string]$spotifyData.artist
+            $spotifyStatus = [string]$spotifyData.status
 
-        $spotifyTitleHTML = [System.Net.WebUtility]::HtmlEncode($spotifyTitle)
-        $spotifyArtistHTML = [System.Net.WebUtility]::HtmlEncode($spotifyArtist)
-        $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
-        $artworkHTML = if ($spotifyData.artwork_name) {
-            '<img class="album" src="' + $spotifyData.artwork_name + '" alt="">'
+            $spotifyTitleHTML = [System.Net.WebUtility]::HtmlEncode($spotifyTitle)
+            $spotifyArtistHTML = [System.Net.WebUtility]::HtmlEncode($spotifyArtist)
+            $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
+            $artworkHTML = if ($spotifyData.artwork_name) {
+                '<img class="album" src="' + $spotifyData.artwork_name + '" alt="">'
+            }
+            else {
+                '<div class="album"></div>'
+            }
+
+            $playIcon = if ($spotifyStatus -match 'PLAYING') { $pauseIcon } else { $playArrowIcon }
+            $shuffleClass = if ($spotifyData.shuffle) { "control active" } else { "control muted" }
+            $repeatClass = if ($spotifyData.repeat -eq "LIST" -or $spotifyData.repeat -eq "TRACK") { "control active" } else { "control muted" }
+            $activeRepeatIcon = if ($spotifyData.repeat -eq "TRACK") { $repeatOneIcon } else { $repeatIcon }
         }
         else {
-            '<div class="album"></div>'
+            $spotifyData = @{ artwork_name = $null; artwork_updated = $false }
         }
 
-        # GAUGES
-        $cpuGraph = Make-Graph $cpu "#FFFFFF"
-        $gpuGraph = Make-Graph $gpu "#FFFFFF"
-        $ramGraph = Make-Graph $ramPercent "#FFFFFF"
-        $diskGraph = Make-Graph $disk "#FFFFFF"
-
+        # GAUGES (theme-aware + optional dynamic temperature colors)
         $cpuTempNumber = 0.0
         $gpuTempNumber = 0.0
         $cpuTempValid = [double]::TryParse([string]$cpuTemp, [System.Globalization.NumberStyles]::Float, $invCulture, [ref]$cpuTempNumber)
         $gpuTempValid = [double]::TryParse([string]$gpuTemp, [System.Globalization.NumberStyles]::Float, $invCulture, [ref]$gpuTempNumber)
 
+        $cpuArcColor = Get-TempArcColor $theme $cpuTempNumber $cpuTempValid
+        $gpuArcColor = Get-TempArcColor $theme $gpuTempNumber $gpuTempValid
+        $baseGaugeColor = [string]$theme.gauge
+        $trackColor = [string]$theme.track
+
+        $cpuGraph = Make-Graph $cpu $cpuArcColor $trackColor
+        $gpuGraph = Make-Graph $gpu $gpuArcColor $trackColor
+        $ramGraph = Make-Graph $ramPercent $baseGaugeColor $trackColor
+        $diskGraph = Make-Graph $disk $baseGaugeColor $trackColor
+
         if ($cpuTempValid) {
-            $cpuTempGaugeText = $cpuTempNumber.ToString($invCulture) + "&#176;"
-            $cpuTempDisplay = $cpuTempGaugeText + "C"
-            $cpuTempGraph = Make-Graph $cpuTempNumber "#FFFFFF" $cpuTempGaugeText
+            $cpuTempShown = if ($tempUnit -eq "F") { [math]::Round(($cpuTempNumber * 9 / 5) + 32, 0) } else { $cpuTempNumber }
+            $cpuTempGaugeText = $cpuTempShown.ToString($invCulture) + "&#176;"
+            $cpuTempDisplay = $cpuTempGaugeText + $tempUnit
+            $cpuTempGraph = Make-Graph $cpuTempNumber $cpuArcColor $trackColor $cpuTempGaugeText
         }
         else {
             $cpuTempDisplay = "N/A"
-            $cpuTempGraph = Make-Graph 0 "#FFFFFF" "N/A"
+            $cpuTempGraph = Make-Graph 0 $baseGaugeColor $trackColor "N/A"
         }
 
         if ($gpuTempValid) {
-            $gpuTempGaugeText = $gpuTempNumber.ToString($invCulture) + "&#176;"
-            $gpuTempDisplay = $gpuTempGaugeText + "C"
-            $gpuTempGraph = Make-Graph $gpuTempNumber "#FFFFFF" $gpuTempGaugeText
+            $gpuTempShown = if ($tempUnit -eq "F") { [math]::Round(($gpuTempNumber * 9 / 5) + 32, 0) } else { $gpuTempNumber }
+            $gpuTempGaugeText = $gpuTempShown.ToString($invCulture) + "&#176;"
+            $gpuTempDisplay = $gpuTempGaugeText + $tempUnit
+            $gpuTempGraph = Make-Graph $gpuTempNumber $gpuArcColor $trackColor $gpuTempGaugeText
         }
         else {
             $gpuTempDisplay = "N/A"
-            $gpuTempGraph = Make-Graph 0 "#FFFFFF" "N/A"
+            $gpuTempGraph = Make-Graph 0 $baseGaugeColor $trackColor "N/A"
         }
 
-        if ($spotifyStatus -match 'PLAYING') {
-            $playIcon = $pauseIcon
+        $tBg = [string]$theme.bg
+        $tCard = [string]$theme.card
+        $tBorder = [string]$theme.border
+        $tText = [string]$theme.text
+        $tSub = [string]$theme.sub
+        $tMuted = [string]$theme.muted
+        $tCtrlBg = [string]$theme.ctrl_bg
+        $tCtrlActBg = [string]$theme.ctrl_active_bg
+        $tCtrlActBorder = [string]$theme.ctrl_active_border
+        $tArtBg = [string]$theme.art_bg
+        $tTap = [string]$theme.tap_highlight
+        $tAccent = [string]$theme.gauge
+
+        if ($showSpotify) {
+            $row1H = "26%"; $row2H = "23%"; $row3H = "23%"
+            $spotifyRowHTML = "<tr style=`"height:15%`"><td colspan=`"6`" class=`"card music`"><table class=`"inner`"><tr><td class=`"art-cell`">$artworkHTML</td><td class=`"song-cell`"><div class=`"musicstatus`">NOW PLAYING &#183; $spotifyStatusHTML</div><div class=`"song`">$spotifyTitleHTML</div><div class=`"artist`">$spotifyArtistHTML</div></td><td class=`"ctrl-cell`"><a class=`"$shuffleClass`" href=`"pcd://shuffle`">$shuffleIcon</a><a class=`"control`" href=`"pcd://prev`">$previousIcon</a><a class=`"control play`" href=`"pcd://play`">$playIcon</a><a class=`"control`" href=`"pcd://next`">$nextIcon</a><a class=`"$repeatClass`" href=`"pcd://repeat`">$activeRepeatIcon</a></td></tr></table></td></tr>"
         }
         else {
-            $playIcon = $playArrowIcon
+            $row1H = "31%"; $row2H = "28%"; $row3H = "28%"
+            $spotifyRowHTML = ""
         }
-        $shuffleClass = if ($spotifyData.shuffle) { "control active" } else { "control muted" }
-        $repeatClass = if ($spotifyData.repeat -eq "LIST" -or $spotifyData.repeat -eq "TRACK") { "control active" } else { "control muted" }
-        $activeRepeatIcon = if ($spotifyData.repeat -eq "TRACK") { $repeatOneIcon } else { $repeatIcon }
 
         $dlText = $download.ToString("0.00", $invCulture)
         $ulText = $upload.ToString("0.00", $invCulture)
@@ -1013,48 +1147,48 @@ try {
 <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>PC Dashboard</title>
 <style>
-html,body,div,table,tr,td,span,img{-webkit-box-sizing:border-box;box-sizing:border-box}
-html,body{margin:0;padding:0;width:100%;height:100%;background:#000000;color:#F5F5F5;font-family:Arial,sans-serif;overflow:hidden}
+html,body,div,table,tr,td,span,img,a{-webkit-box-sizing:border-box;box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;height:100%;background:$tBg;color:$tText;font-family:Arial,sans-serif;overflow:hidden}
 .shell{width:100%;height:100%;padding:0 2px}
 table.dashboard{border-collapse:separate;border-spacing:6px 5px;table-layout:fixed;width:100%;height:100%}
-td.card{padding:6px 10px;background:#090909;border:1px solid #303030;border-radius:6px;vertical-align:middle;overflow:hidden}
-td.header{height:7%;background:#000000;border:0;padding:0 2px;vertical-align:middle}
-td.footer{height:6%;background:#000000;border:0;color:#999999;font-size:11px;padding:0 2px;vertical-align:middle}
+td.card{padding:6px 10px;background:$tCard;border:1px solid $tBorder;border-radius:6px;vertical-align:middle;overflow:hidden}
+td.header{height:7%;background:$tBg;border:0;padding:0 2px;vertical-align:middle}
+td.footer{height:6%;background:$tBg;border:0;color:$tSub;font-size:11px;padding:0 2px;vertical-align:middle}
 td.music{padding:4px 10px}
 table.inner{border-collapse:collapse;border-spacing:0;table-layout:fixed;width:100%;height:100%;background:transparent}
 table.inner td{padding:0;border:0;border-radius:0;background:transparent;vertical-align:middle;overflow:hidden}
-.brand{font-size:18px;font-weight:bold;letter-spacing:1.2px;color:#F5F5F5;text-align:left}
-.meta{font-size:11px;color:#AAAAAA;text-align:right;white-space:nowrap}
+.brand{font-size:18px;font-weight:bold;letter-spacing:1.2px;color:$tText;text-align:left}
+.meta{font-size:11px;color:$tSub;text-align:right;white-space:nowrap}
 td.gauge-cell{width:92px;text-align:left}
 td.metric-cell{padding-left:6px;vertical-align:middle}
 .gauge-box{position:relative;width:82px;height:82px}
 .gauge-svg{display:block;width:82px;height:82px}
 .gauge-label{position:absolute;top:0;left:0;width:82px;height:82px;display:table}
-.gauge-text{display:table-cell;width:82px;height:82px;vertical-align:middle;text-align:center;color:#FFFFFF;font-family:Arial,sans-serif;font-size:21px;font-weight:bold;line-height:1}
+.gauge-text{display:table-cell;width:82px;height:82px;vertical-align:middle;text-align:center;color:$tText;font-family:Arial,sans-serif;font-size:21px;font-weight:bold;line-height:1}
 .gauge-text.compact{font-size:17px}
-.heading{font-size:15px;font-weight:bold;letter-spacing:0.6px;color:#F5F5F5;margin-bottom:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sub{font-size:11px;color:#AAAAAA;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.value{font-size:20px;font-weight:bold;color:#F5F5F5;margin:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.small{font-size:12px;color:#AAAAAA;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.net-row{font-size:13px;color:#F5F5F5;line-height:1.55;white-space:nowrap}
-.net-label{color:#AAAAAA}
+.heading{font-size:15px;font-weight:bold;letter-spacing:0.6px;color:$tText;margin-bottom:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub{font-size:11px;color:$tSub;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.value{font-size:20px;font-weight:bold;color:$tText;margin:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.small{font-size:12px;color:$tSub;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.net-row{font-size:13px;color:$tText;line-height:1.55;white-space:nowrap}
+.net-label{color:$tSub}
 td.art-cell{width:60px}
-.album{display:block;width:52px;height:52px;border-radius:4px;background:#161616}
+.album{display:block;width:52px;height:52px;border-radius:4px;background:$tArtBg}
 td.song-cell{padding:0 12px}
-.musicstatus{font-size:10px;color:#888888;letter-spacing:0.8px;margin-bottom:2px;white-space:nowrap}
-.song{font-size:15px;font-weight:bold;color:#F5F5F5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.artist{font-size:12px;color:#AAAAAA;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.musicstatus{font-size:10px;color:$tMuted;letter-spacing:0.8px;margin-bottom:2px;white-space:nowrap}
+.song{font-size:15px;font-weight:bold;color:$tText;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.artist{font-size:12px;color:$tSub;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 td.ctrl-cell{width:228px;text-align:right;white-space:nowrap}
-a.control{display:inline-block;width:36px;height:36px;margin-left:5px;vertical-align:middle;text-align:center;text-decoration:none;border-radius:18px;border:1px solid transparent;-webkit-tap-highlight-color:rgba(255,255,255,0.22)}
-a.control svg{width:22px;height:22px;margin-top:6px;fill:none;stroke:#F5F5F5;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-a.control.muted svg{stroke:#6E6E6E}
-a.control.active{border-color:#555555;background:#1A1A1A}
-a.control.active svg{stroke:#FFFFFF}
-a.control.play{border-color:#3A3A3A;background:#161616}
-a.control.play svg{fill:#FFFFFF;stroke:#FFFFFF}
-.footer-credit{color:#8A8A8A;font-size:11px;text-align:center;white-space:nowrap}
-.gh-wrap{display:inline-block;margin-left:8px;vertical-align:middle;color:#CCCCCC}
-.gh-icon{width:13px;height:13px;fill:#CCCCCC;vertical-align:middle;margin-right:4px;margin-top:-2px}
+a.control{display:inline-block;width:36px;height:36px;margin-left:5px;vertical-align:middle;text-align:center;text-decoration:none;border-radius:18px;border:1px solid transparent;-webkit-tap-highlight-color:$tTap}
+a.control svg{width:22px;height:22px;margin-top:6px;fill:none;stroke:$tText;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+a.control.muted svg{stroke:$tMuted}
+a.control.active{border-color:$tCtrlActBorder;background:$tCtrlActBg}
+a.control.active svg{stroke:$tAccent}
+a.control.play{border-color:$tBorder;background:$tCtrlBg}
+a.control.play svg{fill:$tAccent;stroke:$tAccent}
+.footer-credit{color:$tSub;font-size:11px;text-align:center;white-space:nowrap}
+.gh-wrap{display:inline-block;margin-left:8px;vertical-align:middle;color:$tText}
+.gh-icon{width:13px;height:13px;fill:$tText;vertical-align:middle;margin-right:4px;margin-top:-2px}
 @media(min-width:1200px){
 .brand{font-size:24px}.meta{font-size:14px}
 td.gauge-cell{width:120px}
@@ -1069,20 +1203,20 @@ td.footer,.footer-credit{font-size:14px}.gh-icon{width:16px;height:16px}
 </style></head><body><div class="shell">
 <table class="dashboard">
 <tr style="height:7%"><td colspan="6" class="header"><table class="inner"><tr><td class="brand">PC DASHBOARD</td><td class="meta">USB CONNECTED &nbsp; | &nbsp; $date &nbsp; $time</td></tr></table></td></tr>
-<tr style="height:26%">
+<tr style="height:$row1H">
 <td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$cpuGraph</td><td class="metric-cell"><div class="heading">CPU</div><div class="sub">$processorNameHTML</div><div class="value">$cpuText% &nbsp; | &nbsp; $cpuTempDisplay</div><div class="small">Processor utilization</div></td></tr></table></td>
 <td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$gpuGraph</td><td class="metric-cell"><div class="heading">GPU</div><div class="sub">$gpuNameHTML</div><div class="value">$gpuText% &nbsp; | &nbsp; $gpuTempDisplay</div><div class="small">Graphics utilization</div></td></tr></table></td>
 </tr>
-<tr style="height:23%">
+<tr style="height:$row2H">
 <td colspan="2" class="card"><table class="inner"><tr><td class="gauge-cell">$ramGraph</td><td class="metric-cell"><div class="heading">RAM</div><div class="sub">Memory</div><div class="value">$ramText%</div><div class="small">$usedRamText / $totalRamText GB</div></td></tr></table></td>
 <td colspan="2" class="card"><table class="inner"><tr><td class="gauge-cell">$diskGraph</td><td class="metric-cell"><div class="heading">DISK ACTIVITY</div><div class="sub">Physical disk</div><div class="value">$diskText%</div><div class="small">System storage activity</div></td></tr></table></td>
 <td colspan="2" class="card"><div class="heading">NETWORK</div><div class="net-row"><span class="net-label">Download:</span> $dlText MB/s</div><div class="net-row"><span class="net-label">Upload:</span> $ulText MB/s</div><div class="small">Uptime: $uptimeText</div></td>
 </tr>
-<tr style="height:23%">
+<tr style="height:$row3H">
 <td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$cpuTempGraph</td><td class="metric-cell"><div class="heading">CPU TEMPERATURE</div><div class="value">$cpuTempDisplay</div><div class="small">Processor sensor</div></td></tr></table></td>
 <td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$gpuTempGraph</td><td class="metric-cell"><div class="heading">GPU TEMPERATURE</div><div class="value">$gpuTempDisplay</div><div class="small">Graphics sensor</div></td></tr></table></td>
 </tr>
-<tr style="height:15%"><td colspan="6" class="card music"><table class="inner"><tr><td class="art-cell">$artworkHTML</td><td class="song-cell"><div class="musicstatus">NOW PLAYING &#183; $spotifyStatusHTML</div><div class="song">$spotifyTitleHTML</div><div class="artist">$spotifyArtistHTML</div></td><td class="ctrl-cell"><a class="$shuffleClass" href="pcd://shuffle">$shuffleIcon</a><a class="control" href="pcd://prev">$previousIcon</a><a class="control play" href="pcd://play">$playIcon</a><a class="control" href="pcd://next">$nextIcon</a><a class="$repeatClass" href="pcd://repeat">$activeRepeatIcon</a></td></tr></table></td></tr>
+$spotifyRowHTML
 <tr style="height:6%"><td colspan="6" class="footer"><div class="footer-credit">Developed by Auritra Bose <span class="gh-wrap">$githubIcon<span>Arbose25</span></span></div></td></tr>
 </table>
 </div></body></html>
@@ -1118,9 +1252,9 @@ td.footer,.footer-credit{font-size:14px}.gh-icon{width:16px;height:16px}
         $elapsedMs = $cycleStopwatch.ElapsedMilliseconds
         $sleepMs = [math]::Max(250, [int]($pollIntervalMs - $elapsedMs))
 
-        # Wait on the command event (0% CPU) so Spotify button taps respond immediately.
+        # Wait on command or settings-refresh event (0% CPU) for instant response.
         if ($null -ne $cmdClient) {
-            if ($cmdClient.WaitForCommand($sleepMs)) {
+            if ($cmdClient.WaitForCommand($sleepMs, $refreshEvent)) {
                 $handledAny = $false
                 $pendingCmd = $null
                 while ($cmdClient.TryDequeue([ref]$pendingCmd)) {
@@ -1136,6 +1270,9 @@ td.footer,.footer-credit{font-size:14px}.gh-icon{width:16px;height:16px}
                 $adbForwardActive = Invoke-AdbQuiet "-s `"$device`" forward tcp:$cmdPort localabstract:$cmdSocketName" 4000
             }
         }
+        elseif ($null -ne $refreshEvent) {
+            $null = $refreshEvent.WaitOne($sleepMs)
+        }
         else {
             Start-Sleep -Milliseconds $sleepMs
         }
@@ -1143,6 +1280,7 @@ td.footer,.footer-credit{font-size:14px}.gh-icon{width:16px;height:16px}
 }
 finally {
     if ($null -ne $cmdClient) { try { $cmdClient.Dispose() } catch {} }
+    if ($null -ne $refreshEvent) { try { $refreshEvent.Dispose() } catch {} }
     if ($adbForwardActive) { $null = Invoke-AdbQuiet "-s `"$device`" forward --remove tcp:$cmdPort" 3000 }
     if ($null -ne $webClient) { try { $webClient.Dispose() } catch {} }
     if ($null -ne $sha256) { try { $sha256.Dispose() } catch {} }
