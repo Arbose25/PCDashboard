@@ -402,7 +402,7 @@ class DashboardApp:
             ):
                 # CI debug signing keys can change between builds; replace the old test viewer.
                 run_capture([
-                    str(self.adb), "-s", device, "uninstall", "com.pcdashboard.viewer"
+                    str(self.adb), "-s", device, "uninstall", "com.pcdashboard.viewer.legacy"
                 ], timeout=30)
                 install = run_capture([
                     str(self.adb), "-s", device, "install", str(self.viewer_apk)
@@ -416,7 +416,7 @@ class DashboardApp:
 
             opened = run_capture([
                 str(self.adb), "-s", device, "shell", "am", "start",
-                "-n", "com.pcdashboard.viewer/.MainActivity"
+                "-n", "com.pcdashboard.viewer.legacy/.MainActivity"
             ], timeout=20)
             if opened.returncode != 0 or "error" in (opened.stdout + opened.stderr).lower():
                 raise RuntimeError(
@@ -437,7 +437,7 @@ class DashboardApp:
         try:
             result = run_capture([
                 str(self.adb), "-s", device, "shell", "am", "start",
-                "-n", "com.pcdashboard.viewer/.MainActivity"
+                "-n", "com.pcdashboard.viewer.legacy/.MainActivity"
             ], timeout=20)
             if result.returncode != 0:
                 messagebox.showerror("PC Dashboard", result.stderr or result.stdout)
