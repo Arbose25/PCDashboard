@@ -1181,8 +1181,8 @@ try {
         $tAccent = [string]$theme.gauge
 
         if ($showSpotify) {
-            $row1H = "26%"; $row2H = "23%"; $row3H = "23%"
-            $spotifyRowHTML = "<tr style=`"height:15%`"><td colspan=`"6`" class=`"card music`"><table class=`"inner`"><tr><td class=`"art-cell`">$artworkHTML</td><td class=`"song-cell`"><div class=`"musicstatus`">NOW PLAYING &#183; $spotifyStatusHTML</div><div class=`"song`">$spotifyTitleHTML</div><div class=`"artist`">$spotifyArtistHTML</div></td><td class=`"ctrl-cell`"><a class=`"$shuffleClass`" href=`"pcd://shuffle`">$shuffleIcon</a><a class=`"control`" href=`"pcd://prev`">$previousIcon</a><a class=`"control play`" href=`"pcd://play`">$playIcon</a><a class=`"control`" href=`"pcd://next`">$nextIcon</a><a class=`"$repeatClass`" href=`"pcd://repeat`">$activeRepeatIcon</a></td></tr></table></td></tr>"
+            $row1H = "23%"; $row2H = "22%"; $row3H = "21%"
+            $spotifyRowHTML = "<tr style=`"height:21%`"><td colspan=`"6`" class=`"card music`"><table class=`"inner`"><tr><td class=`"art-cell`">$artworkHTML</td><td class=`"song-cell`"><div class=`"musicstatus`">NOW PLAYING &#183; $spotifyStatusHTML</div><div class=`"song`">$spotifyTitleHTML</div><div class=`"artist`">$spotifyArtistHTML</div></td><td class=`"ctrl-cell`"><a class=`"$shuffleClass`" href=`"pcd://shuffle`">$shuffleIcon</a><a class=`"control`" href=`"pcd://prev`">$previousIcon</a><a class=`"control play`" href=`"pcd://play`">$playIcon</a><a class=`"control`" href=`"pcd://next`">$nextIcon</a><a class=`"$repeatClass`" href=`"pcd://repeat`">$activeRepeatIcon</a></td></tr></table></td></tr>"
         }
         else {
             $row1H = "31%"; $row2H = "28%"; $row3H = "28%"
@@ -1216,7 +1216,7 @@ table.dashboard{border-collapse:separate;border-spacing:6px 5px;table-layout:fix
 td.card{padding:6px 10px;background:$tCard;border:1px solid $tBorder;border-radius:6px;vertical-align:middle;overflow:hidden}
 td.header{height:7%;background:$tBg;border:0;padding:0 2px;vertical-align:middle}
 td.footer{height:6%;background:$tBg;border:0;color:$tSub;font-size:11px;padding:0 2px;vertical-align:middle}
-td.music{padding:4px 10px}
+td.music{padding:6px 10px}
 table.inner{border-collapse:collapse;border-spacing:0;table-layout:fixed;width:100%;height:100%;background:transparent}
 table.inner td{padding:0;border:0;border-radius:0;background:transparent;vertical-align:middle;overflow:hidden}
 .brand{font-size:18px;font-weight:bold;letter-spacing:1.2px;color:$tText;text-align:left}
@@ -1236,12 +1236,12 @@ td.dog-cell{width:84px;text-align:right;vertical-align:middle;padding-right:2px}
 .small{font-size:12px;color:$tSub;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .net-row{font-size:13px;color:$tText;line-height:1.55;white-space:nowrap}
 .net-label{color:$tSub}
-td.art-cell{width:60px}
-.album{display:block;width:52px;height:52px;border-radius:4px;background:$tArtBg}
-td.song-cell{padding:0 12px}
-.musicstatus{font-size:10px;color:$tMuted;letter-spacing:0.8px;margin-bottom:2px;white-space:nowrap}
-.song{font-size:15px;font-weight:bold;color:$tText;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.artist{font-size:12px;color:$tSub;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+td.art-cell{width:84px}
+.album{display:block;width:74px;height:74px;border-radius:6px;background:$tArtBg}
+td.song-cell{padding:0 14px}
+.musicstatus{font-size:10px;color:$tMuted;letter-spacing:0.8px;margin-bottom:3px;white-space:nowrap}
+.song{font-size:16px;font-weight:bold;color:$tText;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.artist{font-size:13px;color:$tSub;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 td.ctrl-cell{width:228px;text-align:right;white-space:nowrap}
 a.control{display:inline-block;width:36px;height:36px;margin-left:5px;vertical-align:middle;text-align:center;text-decoration:none;border-radius:18px;border:1px solid transparent;-webkit-tap-highlight-color:$tTap}
 a.control svg{width:22px;height:22px;margin-top:6px;fill:none;stroke:$tText;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
@@ -1260,8 +1260,8 @@ td.dog-cell{width:110px}.dog-img{width:98px;height:98px}
 .gauge-box,.gauge-svg,.gauge-label,.gauge-text{width:106px;height:106px}
 .gauge-text{font-size:27px}.gauge-text.compact{font-size:22px}
 .heading{font-size:21px}.sub{font-size:15px}.value{font-size:27px}.small{font-size:16px}.net-row{font-size:17px}
-td.art-cell{width:76px}.album{width:66px;height:66px}
-.musicstatus{font-size:13px}.song{font-size:20px}.artist{font-size:16px}
+td.art-cell{width:110px}.album{width:96px;height:96px;border-radius:8px}
+.musicstatus{font-size:13px}.song{font-size:21px}.artist{font-size:16px}
 td.ctrl-cell{width:290px}a.control{width:46px;height:46px;margin-left:7px;border-radius:23px}a.control svg{width:28px;height:28px;margin-top:8px}
 td.footer,.footer-credit{font-size:14px}.gh-icon{width:16px;height:16px}
 }

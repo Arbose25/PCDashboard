@@ -48,6 +48,7 @@ DEFAULT_SETTINGS = {
     "temp_normal_color": "#FFFFFF",
     "temp_warm_color": "#FFB000",
     "temp_hot_color": "#FF3B4E",
+    "known_devices": [],
 }
 
 FALLBACK_THEMES = {
@@ -298,6 +299,8 @@ def load_settings(valid_themes: dict[str, dict]) -> dict:
     ):
         if not _is_valid_hex(settings.get(ckey, "")):
             settings[ckey] = default
+    raw_kd = settings.get("known_devices", [])
+    settings["known_devices"] = [str(x) for x in raw_kd if isinstance(x, str) and x.strip()] if isinstance(raw_kd, list) else []
     return settings
 
 
@@ -532,14 +535,14 @@ class RoundedButton(tk.Canvas):
 
         def step():
             diff = target - self._hover_t
-            if abs(diff) < 0.06:
+            if abs(diff) < 0.03:
                 self._hover_t = target
                 self._draw()
                 self._anim_job = None
                 return
-            self._hover_t += diff * 0.42
+            self._hover_t += diff * 0.20
             self._draw()
-            self._anim_job = self.after(14, step)
+            self._anim_job = self.after(16, step)
 
         step()
 
@@ -673,14 +676,14 @@ class ToggleSwitch(tk.Canvas):
 
         def step():
             diff = target - self._pos
-            if abs(diff) < 0.04:
+            if abs(diff) < 0.025:
                 self._pos = target
                 self._draw()
                 self._anim_job = None
                 return
-            self._pos += diff * 0.30
+            self._pos += diff * 0.18
             self._draw()
-            self._anim_job = self.after(14, step)
+            self._anim_job = self.after(16, step)
 
         step()
 
@@ -1182,6 +1185,10 @@ class DashboardApp:
         self._sidebar_anim_job = None
         self._current_page = "dashboard"
         self._pill_active = False
+        self._prompted_devices: set[str] = set()
+        self._apk_installing = False
+        self._apk_status_var = tk.StringVar(value="Select an APK version to install over USB.")
+        self._device_info_cache: dict[str, tuple[int, str]] = {}
 
         self.status_vars = {
             "lhm": tk.StringVar(value="Not started"),
@@ -1354,6 +1361,7 @@ class DashboardApp:
         nav_items = [
             ("dashboard", "Dashboard"),
             ("themes", "Themes"),
+            ("install_apk", "Install APK"),
             ("settings", "Settings"),
             ("about", "About"),
         ]
@@ -1405,7 +1413,7 @@ class DashboardApp:
 
         def step():
             diff = target_x - self._sidebar_x
-            if abs(diff) <= 3:
+            if abs(diff) <= 2:
                 self._sidebar_x = target_x
                 if target_x <= -self.SIDEBAR_W:
                     self.sidebar_panel.place_forget()
@@ -1414,13 +1422,13 @@ class DashboardApp:
                     self.sidebar_panel.lift()
                 self._sidebar_anim_job = None
                 return
-            delta = int(diff * 0.34)
+            delta = int(diff * 0.18)
             if delta == 0:
                 delta = 2 if diff > 0 else -2
             self._sidebar_x += delta
             self.sidebar_panel.place(x=self._sidebar_x, y=0, relheight=1.0, width=self.SIDEBAR_W)
             self.sidebar_panel.lift()
-            self._sidebar_anim_job = self.root.after(12, step)
+            self._sidebar_anim_job = self.root.after(16, step)
 
         step()
 
@@ -1438,6 +1446,8 @@ class DashboardApp:
             self._build_dashboard_page(t)
         elif page_id == "themes":
             self._build_themes_page(t)
+        elif page_id == "install_apk":
+            self._build_install_apk_page(t)
         elif page_id == "settings":
             self._build_settings_page(t)
         elif page_id == "about":
@@ -1912,6 +1922,226 @@ class DashboardApp:
             font=("Segoe UI", 8), wraplength=600,
         ).pack(pady=(6, 0))
 
+    def _build_install_apk_page(self, t: dict) -> None:
+        tk.Label(
+            self.body_frame, text="INSTALL APK", bg=t["bg"], fg=t["text"],
+            font=("Segoe UI", 13, "bold"), anchor="w",
+        ).pack(fill="x", pady=(2, 8))
+
+        # Device header card
+        dev_card = RoundedCard(self.body_frame, t["bg"], t["card"], t["border"], radius=14, pad=12)
+        dev_card.pack(fill="x", pady=(0, 12))
+        dr = dev_card.inner
+        tk.Label(dr, text="TARGET DEVICE", bg=t["card"], fg=t["sub"], font=("Segoe UI", 9, "bold")).pack(side="left", padx=(2, 10))
+        dev_label = self.selected_device if self.selected_device else "No device connected"
+        if self.selected_device and self.selected_device in self._device_info_cache:
+            api, ver = self._device_info_cache[self.selected_device]
+            dev_label = f"{self.selected_device}  (Android {ver}, API {api})"
+        tk.Label(dr, text=dev_label, bg=t["card"], fg=t["text"], font=("Segoe UI", 9)).pack(side="left", fill="x", expand=True)
+        RoundedButton(
+            dr, text="Refresh", command=lambda: (self.refresh_devices(), self._show_page("install_apk")),
+            bg_parent=t["card"], fill=t["ctrl_bg"], hover_fill=self._hover_fill_for(t["ctrl_bg"], t),
+            fg=t["text"], border=t["border"], hover_border=t["accent"],
+            radius=9, width=84, height=30, font=("Segoe UI", 9),
+        ).pack(side="right")
+
+        recommended = None
+        if self.selected_device in self._device_info_cache:
+            recommended = "modern" if self._device_info_cache[self.selected_device][0] >= 23 else "legacy"
+
+        def add_variant_card(variant: str, title: str, subtitle: str, apk_path: Path):
+            is_rec = recommended == variant
+            card = RoundedCard(
+                self.body_frame, t["bg"], t["card"],
+                t["accent"] if is_rec else t["border"], radius=14, pad=14,
+            )
+            card.pack(fill="x", pady=(0, 10))
+            row = card.inner
+            meta = tk.Frame(row, bg=t["card"])
+            meta.pack(side="left", fill="x", expand=True)
+
+            hdr = tk.Frame(meta, bg=t["card"])
+            hdr.pack(fill="x")
+            tk.Label(hdr, text=title, bg=t["card"], fg=t["text"], font=("Segoe UI", 11, "bold")).pack(side="left")
+            if is_rec:
+                tk.Label(hdr, text="  RECOMMENDED", bg=t["card"], fg=t["accent"], font=("Segoe UI", 8, "bold")).pack(side="left")
+            tk.Label(meta, text=subtitle, bg=t["card"], fg=t["sub"], font=("Segoe UI", 8), anchor="w").pack(fill="x", pady=(2, 0))
+            exists_text = f"Package: {apk_path.name}" if apk_path.is_file() else f"Missing: {apk_path.name}"
+            tk.Label(meta, text=exists_text, bg=t["card"], fg=t["muted"], font=("Segoe UI", 8), anchor="w").pack(fill="x", pady=(2, 0))
+
+            RoundedButton(
+                row, text="Install",
+                command=lambda v=variant: self._install_apk_async(self.selected_device, v),
+                bg_parent=t["card"],
+                fill=t["accent"] if is_rec else t["ctrl_bg"],
+                hover_fill=self._hover_fill_for(t["accent"] if is_rec else t["ctrl_bg"], t),
+                fg=t["accent_text"] if is_rec else t["text"],
+                border="" if is_rec else t["border"],
+                hover_border=t["accent"],
+                radius=10, width=110, height=36, font=("Segoe UI", 9, "bold"),
+                state="normal" if (self.selected_device and apk_path.is_file() and not self._apk_installing) else "disabled",
+            ).pack(side="right", padx=(10, 0))
+
+        add_variant_card(
+            "modern",
+            "Android 6+ (Modern)",
+            "For Android 6.0 and newer phones & tablets (API 23+). Supports auto-rotate landscape.",
+            self.viewer_apk_modern,
+        )
+        add_variant_card(
+            "legacy",
+            "Android 4.4–5.x (Legacy)",
+            "Optimized for older Android 4.4 KitKat & 5.x tablets (API 19–22). Supports auto-rotate landscape.",
+            self.viewer_apk_legacy,
+        )
+
+        tk.Label(
+            self.body_frame, textvariable=self._apk_status_var, bg=t["bg"], fg=t["sub"],
+            font=("Segoe UI", 9), wraplength=580, justify="left", anchor="w",
+        ).pack(fill="x", pady=(8, 0))
+
+    def _query_device_info(self, device: str) -> tuple[int, str]:
+        if device in self._device_info_cache:
+            return self._device_info_cache[device]
+        api = 19
+        ver = "4.4+"
+        try:
+            sdk_res = run_capture([str(self.adb), "-s", device, "shell", "getprop", "ro.build.version.sdk"], timeout=8)
+            api = int(sdk_res.stdout.strip())
+        except Exception:
+            pass
+        try:
+            ver_res = run_capture([str(self.adb), "-s", device, "shell", "getprop", "ro.build.version.release"], timeout=8)
+            if ver_res.stdout.strip():
+                ver = ver_res.stdout.strip()
+        except Exception:
+            pass
+        self._device_info_cache[device] = (api, ver)
+        return (api, ver)
+
+    def _mark_device_known(self, device: str) -> None:
+        if device and device not in self.settings["known_devices"]:
+            self.settings["known_devices"].append(device)
+            save_settings(self.settings)
+
+    def _show_install_apk_popup(self, device: str) -> None:
+        if self._exiting or not device or device in self._prompted_devices:
+            return
+        self._prompted_devices.add(device)
+        api, ver = self._query_device_info(device)
+        recommended = "modern" if api >= 23 else "legacy"
+        t = self._pc_theme()
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title("New Android Device Detected")
+        dlg.configure(bg=t["bg"])
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+        dlg.grab_set()
+        apply_dwm_titlebar_theme(dlg, t["bg"], t["border"], t["text"])
+
+        w, h = 440, 290
+        self.root.update_idletasks()
+        px = self.root.winfo_x() + (self.root.winfo_width() - w) // 2
+        py = self.root.winfo_y() + (self.root.winfo_height() - h) // 2
+        dlg.geometry(f"{w}x{h}+{max(0, px)}+{max(0, py)}")
+
+        wrap = tk.Frame(dlg, bg=t["bg"])
+        wrap.pack(fill="both", expand=True, padx=20, pady=18)
+
+        tk.Label(wrap, text="NEW DEVICE DETECTED", bg=t["bg"], fg=t["accent"], font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x")
+        tk.Label(wrap, text=f"{device}  (Android {ver}, API {api})", bg=t["bg"], fg=t["text"], font=("Segoe UI", 12, "bold"), anchor="w").pack(fill="x", pady=(2, 6))
+        tk.Label(
+            wrap,
+            text="Which PcDashboard viewer APK would you like to install? You can always install or switch versions later from Menu \u2192 Install APK.",
+            bg=t["bg"], fg=t["sub"], font=("Segoe UI", 9), wraplength=395, justify="left", anchor="w",
+        ).pack(fill="x", pady=(0, 14))
+
+        def choose(variant: str) -> None:
+            dlg.destroy()
+            self._mark_device_known(device)
+            self._install_apk_async(device, variant, launch_after=True)
+
+        def skip() -> None:
+            dlg.destroy()
+            self._mark_device_known(device)
+            self.message_var.set("APK install skipped. You can install anytime from Menu \u2192 Install APK.")
+
+        m_label = "Install Android 6+ (Modern)" + ("  \u2022  Recommended" if recommended == "modern" else "")
+        l_label = "Install Android 4.4\u20135.x (Legacy)" + ("  \u2022  Recommended" if recommended == "legacy" else "")
+
+        RoundedButton(
+            wrap, text=m_label, command=lambda: choose("modern"),
+            bg_parent=t["bg"],
+            fill=t["accent"] if recommended == "modern" else t["card_alt"],
+            hover_fill=self._hover_fill_for(t["accent"] if recommended == "modern" else t["card_alt"], t),
+            fg=t["accent_text"] if recommended == "modern" else t["text"],
+            border="" if recommended == "modern" else t["border"],
+            hover_border=t["accent"],
+            radius=10, height=38, font=("Segoe UI", 9, "bold"),
+        ).pack(fill="x", pady=(0, 8))
+
+        RoundedButton(
+            wrap, text=l_label, command=lambda: choose("legacy"),
+            bg_parent=t["bg"],
+            fill=t["accent"] if recommended == "legacy" else t["card_alt"],
+            hover_fill=self._hover_fill_for(t["accent"] if recommended == "legacy" else t["card_alt"], t),
+            fg=t["accent_text"] if recommended == "legacy" else t["text"],
+            border="" if recommended == "legacy" else t["border"],
+            hover_border=t["accent"],
+            radius=10, height=38, font=("Segoe UI", 9, "bold"),
+        ).pack(fill="x", pady=(0, 8))
+
+        RoundedButton(
+            wrap, text="Skip for now", command=skip,
+            bg_parent=t["bg"], fill=t["card"],
+            hover_fill=self._hover_fill_for(t["card"], t),
+            fg=t["sub"], border=t["border"], hover_border=t["accent"],
+            radius=10, height=32, font=("Segoe UI", 9),
+        ).pack(fill="x")
+
+        dlg.protocol("WM_DELETE_WINDOW", skip)
+
+    def _install_apk_async(self, device: str, variant: str, launch_after: bool = False) -> None:
+        if not device or self._apk_installing:
+            return
+        apk_path = self.viewer_apk_modern if variant == "modern" else self.viewer_apk_legacy
+        pkg_name = "com.pcdashboard.viewer.modern" if variant == "modern" else "com.pcdashboard.viewer.legacy"
+        if not apk_path.is_file():
+            messagebox.showerror(APP_NAME, f"APK file not found:\n{apk_path}")
+            return
+        self._apk_installing = True
+        self._apk_status_var.set(f"Installing {apk_path.name} on {device}...")
+        self.message_var.set(f"Installing {apk_path.name}...")
+        if self._current_page == "install_apk":
+            self._show_page("install_apk")
+
+        def worker():
+            try:
+                install = run_capture([str(self.adb), "-s", device, "install", "-r", str(apk_path)], timeout=90)
+                out_low = (install.stdout + "\n" + install.stderr).lower()
+                if install.returncode != 0 and (
+                    "inconsistent certificates" in out_low
+                    or "signatures do not match" in out_low
+                    or "update incompatible" in out_low
+                ):
+                    run_capture([str(self.adb), "-s", device, "uninstall", pkg_name], timeout=30)
+                    install = run_capture([str(self.adb), "-s", device, "install", str(apk_path)], timeout=90)
+                if install.returncode != 0 or "success" not in (install.stdout + "\n" + install.stderr).lower():
+                    raise RuntimeError((install.stdout + "\n" + install.stderr).strip() or "APK installation failed.")
+                self.viewer_package = pkg_name
+                self._mark_device_known(device)
+                if launch_after:
+                    run_capture([
+                        str(self.adb), "-s", device, "shell", "am", "start",
+                        "-n", f"{pkg_name}/com.pcdashboard.viewer.MainActivity",
+                    ], timeout=15)
+                self.post("apk_done", f"OK|Installed {apk_path.name} on {device}.")
+            except Exception as exc:
+                self.post("apk_done", f"ERR|{exc}")
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _build_about_page(self, t: dict) -> None:
         tk.Label(
             self.body_frame, text="ABOUT", bg=t["bg"], fg=t["text"],
@@ -2128,6 +2358,17 @@ class DashboardApp:
                     self._set_dot("android", "active")
                     self._set_pill("RUNNING", active=True)
                     self.message_var.set("PC monitoring and Android dashboard are running.")
+                elif kind == "apk_done":
+                    self._apk_installing = False
+                    status_tag, detail = message.split("|", 1)
+                    self._apk_status_var.set(detail)
+                    self.message_var.set(detail)
+                    if status_tag == "ERR":
+                        messagebox.showerror(APP_NAME, detail)
+                    if self._current_page == "install_apk":
+                        self._show_page("install_apk")
+                elif kind == "new_device":
+                    self._show_install_apk_popup(message)
                 elif kind == "tray":
                     if message == "show":
                         self.restore_from_tray()
@@ -2199,7 +2440,12 @@ class DashboardApp:
                 )
                 if self._auto_start_pending:
                     self._auto_start_pending = False
-                    self.root.after(800, self.start_all)
+                    if chosen not in self.settings.get("known_devices", []) and chosen not in self._prompted_devices:
+                        self.root.after(400, lambda d=chosen: self.post("new_device", d))
+                    else:
+                        self.root.after(800, self.start_all)
+                elif chosen not in self.settings.get("known_devices", []) and chosen not in self._prompted_devices:
+                    self.root.after(400, lambda d=chosen: self.post("new_device", d))
             elif unauthorized:
                 self.status_vars["adb"].set("USB authorization required")
                 self._set_dot("adb", "warn")
@@ -2269,13 +2515,7 @@ class DashboardApp:
         )
 
     def _select_viewer_apk(self, device: str) -> tuple[Path, str]:
-        sdk_result = run_capture([
-            str(self.adb), "-s", device, "shell", "getprop", "ro.build.version.sdk"
-        ], timeout=15)
-        try:
-            android_api = int(sdk_result.stdout.strip())
-        except (ValueError, AttributeError):
-            android_api = 19
+        android_api, _ = self._query_device_info(device)
         if android_api >= 23:
             return self.viewer_apk_modern, "com.pcdashboard.viewer.modern"
         return self.viewer_apk_legacy, "com.pcdashboard.viewer.legacy"
