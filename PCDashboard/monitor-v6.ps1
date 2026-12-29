@@ -102,7 +102,7 @@ function Make-Graph($history, $color) {
 <svg viewBox="0 0 120 120" width="100%" height="112"
      xmlns="http://www.w3.org/2000/svg" role="img">
   <circle cx="60" cy="60" r="38" fill="none"
-          stroke="#343434" stroke-width="7"/>
+          stroke="#292929" stroke-width="7"/>
   <circle cx="60" cy="60" r="38" fill="none"
           stroke="$color" stroke-width="7"
           stroke-linecap="round"
@@ -416,7 +416,7 @@ $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
     }
 
     $cpuGraph = Make-Graph $cpuHistory "#FFFFFF"
-    $gpuGraph = Make-Graph $gpuHistory "#B8B8B8"
+    $gpuGraph = Make-Graph $gpuHistory "#FFFFFF"
 
     # --------------------------------------
     # CREATE MONOCHROME DASHBOARD
@@ -436,7 +436,7 @@ $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
 
 <style>
 * { box-sizing:border-box; }
-body { margin:0; padding:12px 18px; background:#050505; color:#f5f5f5; font-family:Arial,sans-serif; }
+body { margin:0; padding:12px 18px; background:#000000; color:#f5f5f5; font-family:Arial,sans-serif; }
 .header { display:flex; align-items:center; justify-content:space-between; margin:0 2px 12px; }
 .header-left { text-align:left; }
 .header-right { text-align:right; }
@@ -444,7 +444,7 @@ h2 { margin:0; font-size:19px; letter-spacing:1.8px; font-weight:600; }
 .date { color:#858585; font-size:11px; margin-top:3px; }
 .clock { font-size:16px; font-weight:600; }
 .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-.card { min-height:76px; padding:10px 13px; background:#101010; border:1px solid #262626; border-radius:8px; text-align:left; }
+.card { min-height:76px; padding:10px 13px; background:#090909; border:1px solid #303030; border-radius:8px; text-align:left; }
 .label { color:#a5a5a5; font-size:11px; font-weight:600; letter-spacing:1.5px; }
 .value { color:#fafafa; font-size:28px; font-weight:600; margin:5px 0 2px; }
 .small { color:#b0b0b0; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
