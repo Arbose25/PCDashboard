@@ -95,8 +95,6 @@ class DashboardApp:
         self.viewer_apk_legacy = ROOT / "PCDashboardViewer-Android4.4-5.apk"
         self.viewer_apk_modern = ROOT / "PCDashboardViewer-Android6plus.apk"
         self.viewer_package = "com.pcdashboard.viewer.legacy"
-        self.spotify_exe_onedir = ROOT / "spotify_nowplaying" / "spotify_nowplaying.exe"
-        self.spotify_exe_legacy = ROOT / "spotify_nowplaying.exe"
         self.html_file = ROOT / "index.html"
         self.art_file = ROOT / "album_art.jpg"
         self.monitor_proc: subprocess.Popen | None = None
@@ -364,10 +362,6 @@ class DashboardApp:
             env["PCDASHBOARD_ROOT"] = str(ROOT)
             env["PCDASHBOARD_ADB"] = str(self.adb)
             env["PCDASHBOARD_DEVICE"] = device
-            if self.spotify_exe_onedir.is_file():
-                env["PCDASHBOARD_SPOTIFY_EXE"] = str(self.spotify_exe_onedir)
-            elif self.spotify_exe_legacy.is_file():
-                env["PCDASHBOARD_SPOTIFY_EXE"] = str(self.spotify_exe_legacy)
 
             powershell = shutil.which("powershell.exe")
             if not powershell:

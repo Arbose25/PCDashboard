@@ -81,7 +81,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pyinstaller winsdk
+          python -m pip install pyinstaller
 
       - name: Prepare Windows portable folder
         shell: pwsh
@@ -91,7 +91,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$dist\platform-tools" | Out-Null
           New-Item -ItemType Directory -Force -Path "$dist\LibreHardwareMonitor" | Out-Null
           Copy-Item "PCDashboard\monitor-v6.ps1" $dist
-          Copy-Item "PCDashboard\spotify_nowplaying.py" $dist
           if (Test-Path "PCDashboard\index.html") { Copy-Item "PCDashboard\index.html" $dist }
           if (Test-Path "PCDashboard\album_art.jpg") { Copy-Item "PCDashboard\album_art.jpg" $dist }
 
@@ -122,12 +121,6 @@ jobs:
           if (!$exe) { throw "LibreHardwareMonitor.exe not found in verified upstream archive." }
           Copy-Item (Join-Path $extract "*") "dist\PCDashboard\LibreHardwareMonitor" -Recurse -Force
 
-      - name: Build Spotify helper
-        shell: pwsh
-        run: |
-          python -m PyInstaller --noconfirm --clean --onedir --console --name spotify_nowplaying --collect-all winsdk "PCDashboard\spotify_nowplaying.py"
-          Copy-Item "dist\spotify_nowplaying" "dist\PCDashboard\spotify_nowplaying" -Recurse -Force
-
       - name: Build Windows launcher
         shell: pwsh
         run: |
@@ -143,7 +136,8 @@ jobs:
           This version uses a companion Android WebView APK. It does not require Wi-Fi, internet, Bluetooth, or LAN.
           Connect Android by USB, enable USB debugging, accept the RSA authorization prompt, then launch PCDashboard.exe.
           The Windows launcher selects and installs the matching Android viewer APK over ADB (Android 4.4-5.x legacy or Android 6+ modern) and starts it. Dashboard HTML and artwork are transferred over USB.
-          Keep the complete folder together, including the spotify_nowplaying directory.
+          Spotify Now Playing uses Windows media APIs directly inside the monitor process (no separate Spotify helper executable).
+          Keep the complete folder together.
           Use the installer or portable ZIP. The Android viewer APK is installed automatically by the Windows launcher.
           '@ | Set-Content "dist\PCDashboard\README-FIRST.txt" -Encoding UTF8
 

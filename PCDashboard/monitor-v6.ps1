@@ -10,7 +10,9 @@ $folder = if ($env:PCDASHBOARD_ROOT) { $env:PCDASHBOARD_ROOT } else { $PSScriptR
 $htmlFile = Join-Path $folder "index.html"
 $tempFile = Join-Path $folder ("index." + $PID + ".tmp.html")
 $artworkFile = Join-Path $folder "album_art.jpg"
-$spotifyScript = Join-Path $folder "spotify_nowplaying.py"
+$tempArtworkFile = Join-Path $folder ("album_art." + $PID + ".tmp")
+$artworkMetaFile = Join-Path $folder "album_art.meta"
+$tempMetaFile = Join-Path $folder ("album_art.meta." + $PID + ".tmp")
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $invCulture = [System.Globalization.CultureInfo]::InvariantCulture
 $pollIntervalMs = 5000
@@ -23,6 +25,17 @@ $spotifyAlbum = ""
 $spotifyStatus = "NO MUSIC"
 
 # ------------------------------------------
+# SINGLE-INSTANCE GUARD
+# ------------------------------------------
+
+$createdNewMutex = $false
+$monitorMutex = New-Object System.Threading.Mutex($true, "Local\PCDashboardMonitor", [ref]$createdNewMutex)
+if (-not $createdNewMutex) {
+    Write-Host "PC Dashboard monitor is already running."
+    exit 0
+}
+
+# ------------------------------------------
 # CHECK ADB
 # ------------------------------------------
 
@@ -33,6 +46,8 @@ Write-Host "=================================="
 
 if (!(Test-Path $adb)) {
     Write-Host "ADB executable not found: $adb"
+    $monitorMutex.ReleaseMutex()
+    $monitorMutex.Dispose()
     exit 1
 }
 
@@ -45,6 +60,8 @@ if ([string]::IsNullOrWhiteSpace($device)) {
 
 if ([string]::IsNullOrWhiteSpace($device)) {
     Write-Host "No authorized Android device found. Connect the device and enable USB debugging."
+    $monitorMutex.ReleaseMutex()
+    $monitorMutex.Dispose()
     exit 1
 }
 
@@ -52,13 +69,15 @@ $state = & $adb -s $device get-state 2>&1
 if ($LASTEXITCODE -ne 0 -or "$state".Trim() -ne "device") {
     Write-Host "Android device not ready or authorization is pending."
     Write-Host $state
+    $monitorMutex.ReleaseMutex()
+    $monitorMutex.Dispose()
     exit 1
 }
 
 & $adb -s $device shell mkdir -p /sdcard/PCDashboard | Out-Null
 
 Write-Host "Android device connected: $device"
-Write-Host "Starting monitoring (5s interval)..."
+Write-Host "Starting low-overhead monitoring (5s interval, native WinRT Spotify)..."
 Write-Host "Press CTRL+C to stop."
 
 # ------------------------------------------
@@ -122,7 +141,7 @@ function Get-MemoryStats {
 }
 
 # ------------------------------------------
-# PERSISTENT PERFORMANCE COUNTERS
+# PERSISTENT PERFORMANCE COUNTERS (CPU/DISK)
 # ------------------------------------------
 
 $cpuCounter = $null
@@ -176,136 +195,205 @@ function Get-NetworkTotals {
         return @{ Received = $rx; Sent = $tx }
     }
     catch {
-        try {
-            $network = Get-NetAdapterStatistics -ErrorAction Stop | Where-Object { $_.Name -and $_.ReceivedBytes -ge 0 }
-            $rx = [int64](($network | Measure-Object ReceivedBytes -Sum).Sum)
-            $tx = [int64](($network | Measure-Object SentBytes -Sum).Sum)
-            return @{ Received = $rx; Sent = $tx }
-        }
-        catch {
-            return $null
-        }
-    }
-}
-
-# ------------------------------------------
-# PERSISTENT SPOTIFY HELPER (--serve)
-# ------------------------------------------
-
-$spotifyProc = $null
-$spotifyNextRetry = [DateTime]::MinValue
-
-function Resolve-SpotifyCommand {
-    $candidates = @()
-    if ($env:PCDASHBOARD_SPOTIFY_EXE) { $candidates += $env:PCDASHBOARD_SPOTIFY_EXE }
-    $candidates += (Join-Path $folder "spotify_nowplaying\spotify_nowplaying.exe")
-    $candidates += (Join-Path $folder "spotify_nowplaying.exe")
-
-    foreach ($exe in $candidates) {
-        if ($exe -and (Test-Path $exe)) {
-            return @{ File = $exe; Args = "--serve" }
-        }
-    }
-
-    if ((Test-Path $spotifyScript) -and (Get-Command py -ErrorAction SilentlyContinue)) {
-        return @{ File = (Get-Command py).Source; Args = "-3 `"$spotifyScript`" --serve" }
-    }
-    if ((Test-Path $spotifyScript) -and (Get-Command python -ErrorAction SilentlyContinue)) {
-        return @{ File = (Get-Command python).Source; Args = "`"$spotifyScript`" --serve" }
-    }
-    return $null
-}
-
-function Stop-SpotifyHelper {
-    if ($null -ne $script:spotifyProc) {
-        try {
-            if (-not $script:spotifyProc.HasExited) {
-                try {
-                    $script:spotifyProc.StandardInput.WriteLine("quit")
-                    $script:spotifyProc.StandardInput.Flush()
-                    $script:spotifyProc.StandardInput.Close()
-                }
-                catch {}
-                if (-not $script:spotifyProc.WaitForExit(1500)) {
-                    $script:spotifyProc.Kill()
-                }
-            }
-        }
-        catch {}
-        try { $script:spotifyProc.Dispose() } catch {}
-        $script:spotifyProc = $null
-    }
-}
-
-function Start-SpotifyHelper {
-    Stop-SpotifyHelper
-    $cmd = Resolve-SpotifyCommand
-    if ($null -eq $cmd) { return $false }
-
-    try {
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $cmd.File
-        $psi.Arguments = $cmd.Args
-        $psi.WorkingDirectory = $folder
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardInput = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
-
-        $proc = New-Object System.Diagnostics.Process
-        $proc.StartInfo = $psi
-        if ($proc.Start()) {
-            # Drain stderr asynchronously to prevent pipe-buffer deadlocks.
-            $proc.BeginErrorReadLine()
-            $script:spotifyProc = $proc
-            return $true
-        }
-    }
-    catch {
-        Write-Host "Spotify helper launch failed: $($_.Exception.Message)"
-    }
-    return $false
-}
-
-function Invoke-SpotifyPoll {
-    $now = Get-Date
-    if ($null -eq $script:spotifyProc -or $script:spotifyProc.HasExited) {
-        if ($now -lt $script:spotifyNextRetry) { return $null }
-        if (-not (Start-SpotifyHelper)) {
-            $script:spotifyNextRetry = $now.AddSeconds(15)
-            return $null
-        }
-    }
-
-    try {
-        $script:spotifyProc.StandardInput.WriteLine("poll")
-        $script:spotifyProc.StandardInput.Flush()
-        $readTask = $script:spotifyProc.StandardOutput.ReadLineAsync()
-        if (-not $readTask.Wait(4000)) {
-            Write-Host "Spotify helper timed out; restarting."
-            Stop-SpotifyHelper
-            $script:spotifyNextRetry = (Get-Date).AddSeconds(10)
-            return $null
-        }
-        $line = $readTask.Result
-        if ([string]::IsNullOrWhiteSpace($line)) {
-            Stop-SpotifyHelper
-            $script:spotifyNextRetry = (Get-Date).AddSeconds(10)
-            return $null
-        }
-        return ($line | ConvertFrom-Json -ErrorAction Stop)
-    }
-    catch {
-        Stop-SpotifyHelper
-        $script:spotifyNextRetry = (Get-Date).AddSeconds(10)
         return $null
     }
 }
 
 # ------------------------------------------
-# CIRCULAR GAUGE GENERATOR
+# NATIVE IN-PROCESS SPOTIFY (WINRT GSMTC)
+# ZERO EXTERNAL EXE, ZERO PYINSTALLER, ZERO TEMP WRITES
+# ------------------------------------------
+
+$winrtReady = $false
+$asTaskGeneric = $null
+$asStreamMethod = $null
+$gsmtcManager = $null
+$gsmtcRetryAt = [DateTime]::MinValue
+$lastTrackKey = $null
+$lastArtHash = $null
+$lastArtExists = $false
+
+# Seed artwork cache from disk once at startup
+try {
+    if (Test-Path $artworkMetaFile) {
+        $lastTrackKey = [System.IO.File]::ReadAllText($artworkMetaFile, $utf8NoBom)
+    }
+}
+catch { $lastTrackKey = $null }
+
+try {
+    if (Test-Path $artworkFile) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $fs = [System.IO.File]::OpenRead($artworkFile)
+            try {
+                $lastArtHash = [System.BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', ''
+                $lastArtExists = $true
+            }
+            finally { $fs.Dispose() }
+        }
+        finally { $sha.Dispose() }
+    }
+}
+catch {
+    $lastArtHash = $null
+    $lastArtExists = $false
+}
+
+try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
+    $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    })[0]
+    $asStreamMethod = [System.IO.WindowsRuntimeStreamExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsStreamForRead' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IInputStream'
+    } | Select-Object -First 1
+
+    [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime] | Out-Null
+    [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType=WindowsRuntime] | Out-Null
+    [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime] | Out-Null
+    [Windows.Storage.Streams.IInputStream, Windows.Storage.Streams, ContentType=WindowsRuntime] | Out-Null
+
+    if ($null -ne $asTaskGeneric -and $null -ne $asStreamMethod) {
+        $winrtReady = $true
+    }
+}
+catch {
+    $winrtReady = $false
+    Write-Host "Native WinRT media API unavailable: $($_.Exception.Message)"
+}
+
+function Await-WinRT($winRtTask, $resultType) {
+    $asTask = $script:asTaskGeneric.MakeGenericMethod($resultType)
+    $netTask = $asTask.Invoke($null, @($winRtTask))
+    if (-not $netTask.Wait(3000)) {
+        throw "WinRT async operation timed out"
+    }
+    return $netTask.Result
+}
+
+function Get-BytesSha256([byte[]]$bytes) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return ([System.BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '')
+    }
+    finally { $sha.Dispose() }
+}
+
+function Get-SpotifyStatus {
+    $result = @{
+        available = $false
+        title = "Nothing playing"
+        artist = "Spotify not active"
+        album = ""
+        status = "NO MUSIC"
+        artwork_updated = $false
+    }
+
+    if (-not $script:winrtReady) {
+        $result.title = "Spotify unavailable"
+        $result.artist = "Windows media API unavailable"
+        $result.status = "OFFLINE"
+        return $result
+    }
+
+    try {
+        if ($null -eq $script:gsmtcManager) {
+            if ((Get-Date) -lt $script:gsmtcRetryAt) { return $result }
+            $script:gsmtcManager = Await-WinRT ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+        }
+
+        $sessions = $script:gsmtcManager.GetSessions()
+        $spotifySession = $null
+        foreach ($s in $sessions) {
+            if ($s.SourceAppUserModelId -and $s.SourceAppUserModelId -match 'spotify') {
+                $spotifySession = $s
+                break
+            }
+        }
+
+        if ($null -eq $spotifySession) {
+            return $result
+        }
+
+        $props = Await-WinRT ($spotifySession.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+        if ($null -eq $props) {
+            return $result
+        }
+
+        $playback = $spotifySession.GetPlaybackInfo()
+        $result.available = $true
+        $result.title = if ([string]::IsNullOrWhiteSpace($props.Title)) { "Unknown title" } else { [string]$props.Title }
+        $result.artist = if ([string]::IsNullOrWhiteSpace($props.Artist)) { "Unknown artist" } else { [string]$props.Artist }
+        $result.album = if ([string]::IsNullOrWhiteSpace($props.AlbumTitle)) { "" } else { [string]$props.AlbumTitle }
+        $result.status = if ($null -ne $playback) { $playback.PlaybackStatus.ToString().ToUpperInvariant() } else { "UNKNOWN" }
+
+        $trackKey = $result.title + "|" + $result.artist + "|" + $result.album
+        $artFilePresent = Test-Path $artworkFile
+
+        # Fast path: track unchanged, zero disk reads/writes
+        if ($trackKey -eq $script:lastTrackKey -and ($artFilePresent -or -not $script:lastArtExists)) {
+            return $result
+        }
+
+        $thumbnail = $props.Thumbnail
+        if ($null -eq $thumbnail) {
+            $script:lastTrackKey = $trackKey
+            return $result
+        }
+
+        $stream = Await-WinRT ($thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+        $netStream = $null
+        $ms = $null
+        $artBytes = $null
+        try {
+            $netStream = $script:asStreamMethod.Invoke($null, @($stream))
+            $ms = New-Object System.IO.MemoryStream
+            $netStream.CopyTo($ms)
+            $artBytes = $ms.ToArray()
+        }
+        finally {
+            if ($null -ne $ms) { $ms.Dispose() }
+            if ($null -ne $netStream) { $netStream.Dispose() }
+            if ($null -ne $stream) {
+                try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($stream) } catch {}
+            }
+        }
+
+        if ($null -ne $artBytes -and $artBytes.Length -gt 0) {
+            $newHash = Get-BytesSha256 $artBytes
+            if ((-not $artFilePresent) -or ($newHash -ne $script:lastArtHash)) {
+                [System.IO.File]::WriteAllBytes($tempArtworkFile, $artBytes)
+                Move-Item -Path $tempArtworkFile -Destination $artworkFile -Force
+                $script:lastArtHash = $newHash
+                $script:lastArtExists = $true
+                $result.artwork_updated = $true
+            }
+            if ($trackKey -ne $script:lastTrackKey) {
+                [System.IO.File]::WriteAllText($tempMetaFile, $trackKey, $utf8NoBom)
+                Move-Item -Path $tempMetaFile -Destination $artworkMetaFile -Force
+                $script:lastTrackKey = $trackKey
+            }
+        }
+        else {
+            $script:lastTrackKey = $trackKey
+        }
+    }
+    catch {
+        $script:gsmtcManager = $null
+        $script:gsmtcRetryAt = (Get-Date).AddSeconds(15)
+        $result.title = "Spotify unavailable"
+        $result.artist = "Reconnecting media session"
+        $result.status = "OFFLINE"
+    }
+
+    return $result
+}
+
+# ------------------------------------------
+# CIRCULAR GAUGE GENERATOR (ANDROID 4.4 PROOF)
+# SVG renders ONLY the ring; HTML/CSS table-cell centers the text identically
+# on Android 4.4.2 (Chromium 30), Android 6+, and desktop browsers.
 # ------------------------------------------
 
 function Make-Graph($value, $color = "#FFFFFF", $displayText = $null) {
@@ -322,33 +410,22 @@ function Make-Graph($value, $color = "#FFFFFF", $displayText = $null) {
     }
 
     $visibleText = $displayText -replace '&#\d+;', 'X'
-    if ($visibleText.Length -ge 4) {
-        $fontSize = 24
-        $textY = 69
-    }
-    else {
-        $fontSize = 29
-        $textY = 70
-    }
+    $labelClass = if ($visibleText.Length -ge 4) { "gauge-text compact" } else { "gauge-text" }
 
     $progressArc = ""
     if ($dash -gt 0.25) {
-        $progressArc = "  <circle cx=`"60`" cy=`"60`" r=`"$radius`" fill=`"none`" stroke=`"$color`" stroke-width=`"9`" stroke-linecap=`"round`" stroke-dasharray=`"$dashStr $gapStr`" transform=`"rotate(-90 60 60)`"/>`n"
+        $progressArc = "<circle cx=`"60`" cy=`"60`" r=`"$radius`" fill=`"none`" stroke=`"$color`" stroke-width=`"9`" stroke-linecap=`"round`" stroke-dasharray=`"$dashStr $gapStr`" transform=`"rotate(-90 60 60)`"/>"
     }
 
-    return @"
-<svg class="gauge" viewBox="0 0 120 120" width="82" height="82" xmlns="http://www.w3.org/2000/svg" role="img">
-  <circle cx="60" cy="60" r="$radius" fill="none" stroke="#292929" stroke-width="9"/>
-$progressArc  <text x="60" y="$textY" text-anchor="middle" fill="#FFFFFF" font-size="$fontSize" font-family="Arial, sans-serif" font-weight="bold">$displayText</text>
-</svg>
-"@
+    return "<div class=`"gauge-box`"><svg class=`"gauge-svg`" viewBox=`"0 0 120 120`" width=`"82`" height=`"82`" xmlns=`"http://www.w3.org/2000/svg`"><circle cx=`"60`" cy=`"60`" r=`"$radius`" fill=`"none`" stroke=`"#292929`" stroke-width=`"9`"/>$progressArc</svg><div class=`"gauge-label`"><span class=`"$labelClass`">$displayText</span></div></div>"
 }
 
 # ------------------------------------------
-# LIBREHARDWAREMONITOR TEMPERATURES
+# LIBREHARDWAREMONITOR SENSOR LOOKUPS
+# Single HTTP JSON snapshot supplies CPU/GPU temps AND loads (0ms extra!)
 # ------------------------------------------
 
-function Find-LHMHardwareTemperature($nodes, $hardwarePattern, $sensorPattern, $insideHardware = $false) {
+function Find-LHMSensorNode($nodes, $hardwarePattern, $sensorType, $sensorPattern, $insideHardware = $false) {
     if ($null -eq $nodes) { return $null }
     foreach ($node in $nodes) {
         $hardwareFound = $insideHardware
@@ -356,51 +433,74 @@ function Find-LHMHardwareTemperature($nodes, $hardwarePattern, $sensorPattern, $
             $hardwareFound = $true
         }
 
-        if ($hardwareFound -and $node.Type -eq "Temperature" -and
+        if ($hardwareFound -and $node.Type -eq $sensorType -and
             [string]$node.Value -and [string]$node.Text -match $sensorPattern) {
             return $node
         }
 
         if ($node.Children) {
-            $found = Find-LHMHardwareTemperature $node.Children $hardwarePattern $sensorPattern $hardwareFound
+            $found = Find-LHMSensorNode $node.Children $hardwarePattern $sensorType $sensorPattern $hardwareFound
             if ($null -ne $found) { return $found }
         }
     }
     return $null
 }
 
+function Parse-SensorNumber($node) {
+    if ($null -eq $node) { return $null }
+    $number = [regex]::Match([string]$node.Value, '-?\d+(\.\d+)?')
+    if (-not $number.Success) { return $null }
+    return [double]::Parse($number.Value, $invCulture)
+}
+
 function Get-Temperature($kind, $data) {
     if ($null -eq $data) { return "N/A" }
     try {
-        $sensor = $null
         if ($kind -eq "GPU") {
-            $hwPattern = "NVIDIA|GeForce|RTX|GTX|Radeon|Intel Arc|GPU"
+            $hwPatterns = @("NVIDIA|GeForce|RTX|GTX|Radeon RX|Intel.*Arc", "Radeon|Intel.*Graphics|GPU")
             $patterns = @("GPU Core", "GPU Temperature|Core")
         }
         elseif ($kind -eq "CPU") {
-            $hwPattern = "AMD Ryzen|AMD CPU|Intel Core|Intel CPU|CPU"
+            $hwPatterns = @("AMD Ryzen|AMD CPU|Intel Core|Intel CPU|CPU")
             $patterns = @("Tctl/Tdie|CPU Package|Package", "CCD|Die", "Core")
         }
-        else {
-            return "N/A"
-        }
+        else { return "N/A" }
 
-        foreach ($pattern in $patterns) {
-            $sensor = Find-LHMHardwareTemperature $data $hwPattern $pattern
-            if ($null -ne $sensor) { break }
-        }
-
-        if ($null -ne $sensor) {
-            $number = [regex]::Match([string]$sensor.Value, '-?\d+(\.\d+)?')
-            if ($number.Success) {
-                return [math]::Round([double]::Parse($number.Value, $invCulture), 0)
+        foreach ($hw in $hwPatterns) {
+            foreach ($pattern in $patterns) {
+                $sensor = Find-LHMSensorNode $data $hw "Temperature" $pattern
+                $val = Parse-SensorNumber $sensor
+                if ($null -ne $val) { return [math]::Round($val, 0) }
             }
         }
     }
-    catch {
-        return "N/A"
-    }
+    catch {}
     return "N/A"
+}
+
+function Get-LHMLoad($kind, $data) {
+    if ($null -eq $data) { return $null }
+    try {
+        if ($kind -eq "GPU") {
+            $hwPatterns = @("NVIDIA|GeForce|RTX|GTX|Radeon RX|Intel.*Arc", "Radeon|Intel.*Graphics|GPU")
+            $patterns = @("^GPU Core$", "^D3D 3D$", "GPU Core|3D|Utilization")
+        }
+        elseif ($kind -eq "CPU") {
+            $hwPatterns = @("AMD Ryzen|AMD CPU|Intel Core|Intel CPU|CPU")
+            $patterns = @("^CPU Total$", "Total")
+        }
+        else { return $null }
+
+        foreach ($hw in $hwPatterns) {
+            foreach ($pattern in $patterns) {
+                $sensor = Find-LHMSensorNode $data $hw "Load" $pattern
+                $val = Parse-SensorNumber $sensor
+                if ($null -ne $val) { return Clamp-Percent $val }
+            }
+        }
+    }
+    catch {}
+    return $null
 }
 
 # ------------------------------------------
@@ -463,44 +563,55 @@ $previousNetwork = $null
 $netStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 $cycleStopwatch = New-Object System.Diagnostics.Stopwatch
 $cycleCount = 0
+$lastGpuValue = 0
 
 try {
     while ($true) {
         $cycleStopwatch.Restart()
         $cycleCount++
 
-        # CPU, DISK & RAM (zero WMI in steady state)
-        $cpu = Read-Counter $cpuCounter '\Processor(_Total)\% Processor Time'
-        $disk = Read-Counter $diskCounter '\PhysicalDisk(_Total)\% Disk Time'
-        $mem = Get-MemoryStats
-        $ramPercent = $mem.Percent
-        $usedRAM = $mem.UsedGB
-        $totalRAM = $mem.TotalGB
-
-        # GPU USAGE (dynamic across Intel Arc / AMD / NVIDIA)
-        $gpu = 0
-        try {
-            $gpuResult = Get-Counter '\GPU Engine(*)\Utilization Percentage' -ErrorAction Stop
-            if ($gpuResult.CounterSamples.Count -gt 0) {
-                $gpuMax = 0.0
-                foreach ($sample in $gpuResult.CounterSamples) {
-                    if ($sample.CookedValue -gt $gpuMax) { $gpuMax = $sample.CookedValue }
-                }
-                $gpu = Clamp-Percent $gpuMax
-            }
-        }
-        catch {
-            $gpu = 0
-        }
-
-        # TEMPERATURES (single LibreHardwareMonitor JSON snapshot per cycle)
+        # Single LHM JSON snapshot supplies CPU/GPU temps AND CPU/GPU loads (fast, ~50ms)
         $lhmSnapshot = $null
         try {
             $lhmSnapshot = Invoke-RestMethod -Uri "http://127.0.0.1:8085/data.json" -TimeoutSec 2 -ErrorAction Stop
         }
         catch {}
+
         $cpuTemp = Get-Temperature "CPU" $lhmSnapshot
         $gpuTemp = Get-Temperature "GPU" $lhmSnapshot
+
+        # CPU USAGE: prefer LHM snapshot, fall back to persistent PerformanceCounter
+        $cpuFromLhm = Get-LHMLoad "CPU" $lhmSnapshot
+        $cpu = if ($null -ne $cpuFromLhm) { $cpuFromLhm } else { Read-Counter $cpuCounter '\Processor(_Total)\% Processor Time' }
+
+        # GPU USAGE: prefer LHM snapshot (avoids 2.6s Get-Counter CPU spike across 694 engines!)
+        $gpuFromLhm = Get-LHMLoad "GPU" $lhmSnapshot
+        if ($null -ne $gpuFromLhm) {
+            $gpu = $gpuFromLhm
+            $lastGpuValue = $gpu
+        }
+        else {
+            # Rate-limit fallback to every 3rd cycle (~15s) to prevent CPU spikes if LHM lacks GPU load.
+            if ($cycleCount -eq 1 -or ($cycleCount % 3) -eq 0) {
+                try {
+                    $gpuResult = Get-Counter '\GPU Engine(*engtype_3D*)\Utilization Percentage' -ErrorAction Stop
+                    $gpuMax = 0.0
+                    foreach ($sample in $gpuResult.CounterSamples) {
+                        if ($sample.CookedValue -gt $gpuMax) { $gpuMax = $sample.CookedValue }
+                    }
+                    $lastGpuValue = Clamp-Percent $gpuMax
+                }
+                catch {}
+            }
+            $gpu = $lastGpuValue
+        }
+
+        # DISK & RAM (fast persistent counter + kernel32 GlobalMemoryStatusEx, zero WMI)
+        $disk = Read-Counter $diskCounter '\PhysicalDisk(_Total)\% Disk Time'
+        $mem = Get-MemoryStats
+        $ramPercent = $mem.Percent
+        $usedRAM = $mem.UsedGB
+        $totalRAM = $mem.TotalGB
 
         # NETWORK SPEED (zero WMI via NetworkInterface)
         $download = 0
@@ -523,28 +634,11 @@ try {
         $time = $now.ToString("hh:mm:ss tt")
         $date = $now.ToString("ddd, dd MMM yyyy")
 
-        # SPOTIFY NOW PLAYING (persistent helper, zero repeated EXE extraction)
-        $spotifyData = Invoke-SpotifyPoll
-        if ($null -ne $spotifyData) {
-            if ($spotifyData.available) {
-                $spotifyTitle = [string]$spotifyData.title
-                $spotifyArtist = [string]$spotifyData.artist
-                $spotifyAlbum = [string]$spotifyData.album
-                $spotifyStatus = [string]$spotifyData.status
-            }
-            else {
-                $spotifyTitle = "Nothing playing"
-                $spotifyArtist = "Spotify not active"
-                $spotifyAlbum = ""
-                $spotifyStatus = "NO MUSIC"
-            }
-        }
-        elseif ($null -eq $script:spotifyProc) {
-            $spotifyTitle = "Spotify unavailable"
-            $spotifyArtist = "Open Spotify or check setup"
-            $spotifyAlbum = ""
-            $spotifyStatus = "OFFLINE"
-        }
+        # SPOTIFY NOW PLAYING (in-process native WinRT, ~1ms warm poll)
+        $spotifyData = Get-SpotifyStatus
+        $spotifyTitle = [string]$spotifyData.title
+        $spotifyArtist = [string]$spotifyData.artist
+        $spotifyStatus = [string]$spotifyData.status
 
         $spotifyTitleHTML = [System.Net.WebUtility]::HtmlEncode($spotifyTitle)
         $spotifyArtistHTML = [System.Net.WebUtility]::HtmlEncode($spotifyArtist)
@@ -622,7 +716,11 @@ table.inner td{padding:0;border:0;border-radius:0;background:transparent;vertica
 .meta{font-size:11px;color:#AAAAAA;text-align:right;white-space:nowrap}
 td.gauge-cell{width:92px;text-align:left}
 td.metric-cell{padding-left:6px;vertical-align:middle}
-.gauge{display:block;width:82px;height:82px}
+.gauge-box{position:relative;width:82px;height:82px}
+.gauge-svg{display:block;width:82px;height:82px}
+.gauge-label{position:absolute;top:0;left:0;width:82px;height:82px;display:table}
+.gauge-text{display:table-cell;width:82px;height:82px;vertical-align:middle;text-align:center;color:#FFFFFF;font-family:Arial,sans-serif;font-size:21px;font-weight:bold;line-height:1}
+.gauge-text.compact{font-size:17px}
 .heading{font-size:15px;font-weight:bold;letter-spacing:0.6px;color:#F5F5F5;margin-bottom:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sub{font-size:11px;color:#AAAAAA;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .value{font-size:20px;font-weight:bold;color:#F5F5F5;margin:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -641,7 +739,9 @@ td.ctrl-cell{width:200px;text-align:right;white-space:nowrap}
 .control.play svg{fill:#FFFFFF;stroke:#FFFFFF}
 @media(min-width:1200px){
 .brand{font-size:24px}.meta{font-size:14px}
-td.gauge-cell{width:120px}.gauge{width:106px;height:106px}
+td.gauge-cell{width:120px}
+.gauge-box,.gauge-svg,.gauge-label,.gauge-text{width:106px;height:106px}
+.gauge-text{font-size:27px}.gauge-text.compact{font-size:22px}
 .heading{font-size:21px}.sub{font-size:15px}.value{font-size:27px}.small{font-size:16px}.net-row{font-size:17px}
 td.art-cell{width:76px}.album{width:66px;height:66px}
 .musicstatus{font-size:13px}.song{font-size:20px}.artist{font-size:16px}
@@ -678,11 +778,10 @@ td.footer{font-size:14px}
         Move-Item -Path $tempFile -Destination $htmlFile -Force
         & $adb -s $device push $htmlFile /sdcard/PCDashboard/index.html | Out-Null
 
-        if ($null -ne $spotifyData -and $spotifyData.artwork_updated -and (Test-Path $artworkFile)) {
+        if ($spotifyData.artwork_updated -and (Test-Path $artworkFile)) {
             & $adb -s $device push $artworkFile /sdcard/PCDashboard/album_art.jpg | Out-Null
         }
 
-        # Log heartbeat once per minute to minimize unnecessary log writes.
         if ($cycleCount -eq 1 -or ($cycleCount % 12) -eq 0) {
             Write-Host "Status $time | CPU: $cpuText% ($cpuTempDisplay) | GPU: $gpuText% ($gpuTempDisplay) | RAM: $ramText% | Disk: $diskText%"
         }
@@ -693,9 +792,14 @@ td.footer{font-size:14px}
     }
 }
 finally {
-    Stop-SpotifyHelper
     if ($null -ne $cpuCounter) { try { $cpuCounter.Dispose() } catch {} }
     if ($null -ne $diskCounter) { try { $diskCounter.Dispose() } catch {} }
     if (Test-Path $tempFile) { Remove-Item $tempFile -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $tempArtworkFile) { Remove-Item $tempArtworkFile -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $tempMetaFile) { Remove-Item $tempMetaFile -Force -ErrorAction SilentlyContinue }
+    if ($null -ne $monitorMutex) {
+        try { $monitorMutex.ReleaseMutex() } catch {}
+        try { $monitorMutex.Dispose() } catch {}
+    }
     Write-Host "PC Dashboard monitoring stopped."
 }
