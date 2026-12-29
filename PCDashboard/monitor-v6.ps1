@@ -89,7 +89,7 @@ function Get-CounterValue($path) {
 # GRAPH GENERATOR
 # ------------------------------------------
 
-function Make-Graph($history, $color, $displayText = $null, $caption = "CURRENT") {
+function Make-Graph($history, $color, $displayText = $null, $caption = "") {
 
     if ($history.Count -eq 0) { $history = @(0) }
     $latest = [math]::Max(0, [math]::Min(100, [double]$history[-1]))
@@ -105,10 +105,8 @@ function Make-Graph($history, $color, $displayText = $null, $caption = "CURRENT"
   <circle cx="60" cy="60" r="38" fill="none" stroke="$color" stroke-width="7"
           stroke-linecap="round" stroke-dasharray="$dash $gap"
           transform="rotate(-90 60 60)"/>
-  <text x="60" y="57" text-anchor="middle" fill="#FFFFFF" font-size="19"
+  <text x="60" y="57" text-anchor="middle" fill="#FFFFFF" font-size="23"
         font-family="Arial" font-weight="bold">$displayText</text>
-  <text x="60" y="73" text-anchor="middle" fill="#A0A0A0"
-        font-size="9" font-family="Arial">$caption</text>
 </svg>
 "@
     return $svg
@@ -416,8 +414,8 @@ $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
     $gpuTempLabel = "N/A"
     if ($cpuTempValid) { $cpuTempLabel = $cpuTempNumber.ToString() + "&#176;" }
     if ($gpuTempValid) { $gpuTempLabel = $gpuTempNumber.ToString() + "&#176;" }
-    $cpuTempGraph = Make-Graph @([math]::Min(100, $cpuTempNumber)) "#FFFFFF" $cpuTempLabel "TEMP"
-    $gpuTempGraph = Make-Graph @([math]::Min(100, $gpuTempNumber)) "#FFFFFF" $gpuTempLabel "TEMP"
+    $cpuTempGraph = Make-Graph @([math]::Min(100, $cpuTempNumber)) "#FFFFFF" $cpuTempLabel ""
+    $gpuTempGraph = Make-Graph @([math]::Min(100, $gpuTempNumber)) "#FFFFFF" $gpuTempLabel ""
 
     $shuffleIcon = '<svg viewBox="0 0 24 24"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M4 4l5 5m4 4 3 3" /></svg>'
     $previousIcon = '<svg viewBox="0 0 24 24"><path d="M6 5v14M19 5L8 12l11 7z" /></svg>'
@@ -449,22 +447,21 @@ td{padding:6px 8px;background:#090909;border:1px solid #303030;border-radius:6px
 .meta{font-size:10px;color:#aaa;text-align:right}
 .gauge{width:78px;height:78px;vertical-align:middle}
 .metric{display:inline-block;vertical-align:middle;width:calc(100% - 86px);overflow:hidden}
-.heading{font-size:15px;font-weight:bold;margin-bottom:4px}
-.sub{font-size:11px;color:#aaa;white-space:nowrap;overflow:hidden}
-.value{font-size:17px;font-weight:bold;margin:4px 0}
-.small{font-size:11px;color:#bbb;line-height:1.5}
+.heading{font-size:16px;font-weight:bold;margin-bottom:4px}
+.sub{font-size:12px;color:#aaa;white-space:nowrap;overflow:hidden}
+.value{font-size:19px;font-weight:bold;margin:4px 0}
+.small{font-size:12px;color:#bbb;line-height:1.5}
 .music{height:58px;padding:4px 7px}
 .album{width:48px;height:48px;vertical-align:middle;object-fit:cover}
 .songinfo{display:inline-block;vertical-align:middle;width:27%;padding-left:8px;overflow:hidden}
-.musicstatus{font-size:9px;color:#888}
-.song{font-size:12px;font-weight:bold;white-space:nowrap;overflow:hidden}
-.artist{font-size:10px;color:#aaa}
+.musicstatus{font-size:10px;color:#888}
+.song{font-size:13px;font-weight:bold;white-space:nowrap;overflow:hidden}
+.artist{font-size:11px;color:#aaa}
 .controls{display:inline-block;vertical-align:middle;width:31%;text-align:center;white-space:nowrap}
 .control{display:inline-block;width:30px;height:30px;margin:0 3px;vertical-align:middle}
 .control svg{width:24px;height:24px;fill:none;stroke:#fff;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .control.play svg{fill:#fff;stroke:#fff}
-.progress{display:inline-block;vertical-align:middle;width:24%;height:4px;background:#292929}
-.progress span{display:block;width:0;height:4px;background:#fff}
+
 .footer{height:20px;background:#000;border:0;color:#999;font-size:11px;padding:0 3px}
 @media(min-width:1200px){.brand{font-size:24px}.meta{font-size:14px}.gauge{width:104px;height:104px}.heading{font-size:22px}.sub{font-size:16px}.value{font-size:26px}.small{font-size:16px}.album{width:64px;height:64px}.musicstatus{font-size:13px}.song{font-size:18px}.artist{font-size:15px}.control{width:42px;height:42px}.control svg{width:32px;height:32px}.footer{font-size:15px}}
 </style></head><body>
@@ -483,7 +480,7 @@ td{padding:6px 8px;background:#090909;border:1px solid #303030;border-radius:6px
 <td colspan="3">$cpuTempGraph<div class="metric"><div class="heading">CPU TEMPERATURE</div><div class="value">$cpuTempLabel C</div><div class="small">Processor sensor</div></div></td>
 <td colspan="3">$gpuTempGraph<div class="metric"><div class="heading">GPU TEMPERATURE</div><div class="value">$gpuTempLabel C</div><div class="small">Graphics sensor</div></div></td>
 </tr>
-<tr style="height:12%"><td colspan="6" class="music"><img class="album" src="album_art.jpg" alt="Album artwork"><div class="songinfo"><div class="musicstatus">NOW PLAYING &#183; $spotifyStatusHTML</div><div class="song">$spotifyTitleHTML</div><div class="artist">$spotifyArtistHTML</div></div><div class="controls"><span class="control">$shuffleIcon</span><span class="control">$previousIcon</span><span class="control play">$playIcon</span><span class="control">$nextIcon</span><span class="control">$repeatIcon</span></div><div class="progress"><span></span></div></td></tr>
+<tr style="height:12%"><td colspan="6" class="music"><img class="album" src="album_art.jpg" alt="Album artwork"><div class="songinfo"><div class="musicstatus">NOW PLAYING &#183; $spotifyStatusHTML</div><div class="song">$spotifyTitleHTML</div><div class="artist">$spotifyArtistHTML</div></div><div class="controls"><span class="control">$shuffleIcon</span><span class="control">$previousIcon</span><span class="control play">$playIcon</span><span class="control">$nextIcon</span><span class="control">$repeatIcon</span></div></td></tr>
 <tr style="height:5%"><td colspan="6" class="footer">SYSTEM UPTIME: $uptimeText &nbsp; | &nbsp; $date &nbsp; $time</td></tr>
 </table></body></html>
 "@
@@ -501,5 +498,5 @@ td{padding:6px 8px;background:#090909;border:1px solid #303030;border-radius:6px
     }
 
     Write-Host "Updated: $time | CPU: $cpu% | GPU: $gpu% | RAM: $ramPercent% | Disk: $disk%"
-    Start-Sleep -Seconds 10
+    Start-Sleep -Seconds 5
 }
