@@ -1,4 +1,4 @@
-name: Build PC Dashboard V2 USB package
+name: Build PcDashboard_v1.0.0
 
 on:
   push:
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 jobs:
-  build-v2:
+  build-release:
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -51,7 +51,7 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Build Android 4.4-compatible USB viewer APK
+      - name: Build Android USB viewer APKs
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -62,12 +62,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist\PCDashboard" | Out-Null
           Copy-Item "AndroidViewer\app\build\outputs\apk\legacy\debug\app-legacy-debug.apk" "dist\PCDashboard\PCDashboardViewer-Android4.4-5.apk"
           Copy-Item "AndroidViewer\app\build\outputs\apk\modern\debug\app-modern-debug.apk" "dist\PCDashboard\PCDashboardViewer-Android6plus.apk"
-          Copy-Item "dist\PCDashboard\PCDashboardViewer-Android4.4-5.apk" "dist\PCDashboard\PCDashboardViewer.apk"
 
       - name: Validate Python and PowerShell source
         shell: pwsh
         run: |
-          python -m py_compile "PCDashboard\launcher.py" "PCDashboard\spotify_nowplaying.py"
+          python -m py_compile "PCDashboard\launcher.py"
           if ($LASTEXITCODE -ne 0) { throw "Python source validation failed." }
           $tokens = $null
           $parseErrors = $null
@@ -94,7 +93,6 @@ jobs:
           Copy-Item "PCDashboard\themes.json" $dist
           if (Test-Path "PCDashboard\assets") { Copy-Item "PCDashboard\assets" "$dist\assets" -Recurse -Force }
           if (Test-Path "PCDashboard\index.html") { Copy-Item "PCDashboard\index.html" $dist }
-          if (Test-Path "PCDashboard\album_art.jpg") { Copy-Item "PCDashboard\album_art.jpg" $dist }
 
       - name: Download official Android platform-tools
         shell: pwsh
@@ -129,21 +127,25 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin --name PCDashboard "PCDashboard\launcher.py"
           Copy-Item "dist\PCDashboard.exe" "dist\PCDashboard\PCDashboard.exe"
 
-      - name: Add V2 setup guide
+      - name: Add quick setup guide
         shell: pwsh
         run: |
           @'
-          PcDashboard V2 - USB-only Windows package
+          PcDashboard v1.0.0 - System Monitoring Companion (USB-only)
 
-          This version uses a companion Android WebView APK. It does not require Wi-Fi, internet, Bluetooth, or LAN.
-          Connect Android by USB, enable USB debugging, accept the RSA authorization prompt, then launch PCDashboard.exe.
-          The Windows launcher selects and installs the matching Android viewer APK over ADB (Android 4.4-5.x legacy or Android 6+ modern) and starts it. Dashboard HTML and artwork are transferred over USB.
-          Spotify Now Playing uses Windows media APIs directly inside the monitor process (no separate Spotify helper executable).
-          Keep the complete folder together.
-          Use the installer or portable ZIP. The Android viewer APK is installed automatically by the Windows launcher.
+          1. Enable USB debugging on your Android device and connect it with a USB data cable.
+          2. Unlock the device and accept the USB debugging authorization prompt.
+          3. Run PCDashboard.exe (keep all files and subfolders together).
+
+          PcDashboard automatically selects and installs the matching viewer APK:
+          - PCDashboardViewer-Android4.4-5.apk (Android 4.4 - 5.x)
+          - PCDashboardViewer-Android6plus.apk (Android 6+)
+
+          No Wi-Fi, internet, Bluetooth, or LAN required.
+          More help: https://github.com/Arbose25/PCDashboard
           '@ | Set-Content "dist\PCDashboard\README-FIRST.txt" -Encoding UTF8
 
-      - name: Install Inno Setup
+      - name: Build Inno Setup installer
         shell: pwsh
         run: |
           choco install innosetup --yes --no-progress
@@ -155,17 +157,16 @@ jobs:
       - name: Create portable ZIP
         shell: pwsh
         run: |
-          Compress-Archive -Path "dist\PCDashboard\*" -DestinationPath "dist\PCDashboard-V2-USB-Portable-Windows-x64.zip" -Force
+          Compress-Archive -Path "dist\PCDashboard\*" -DestinationPath "dist\PcDashboard_v1.0.0-Portable-Windows-x64.zip" -Force
 
-      - name: Upload V2 test package
+      - name: Upload PcDashboard_v1.0.0 package
         uses: actions/upload-artifact@v4
         with:
-          name: PCDashboard-V2-USB-Windows-x64
+          name: PcDashboard_v1.0.0
           path: |
-            dist/PCDashboard-V2-USB-Portable-Windows-x64.zip
-            dist/PCDashboard-V2-Setup-Windows-x64.exe
+            dist/PcDashboard_v1.0.0-Portable-Windows-x64.zip
+            dist/PcDashboard_v1.0.0-Setup-Windows-x64.exe
             dist/PCDashboard/PCDashboard.exe
-            dist/PCDashboard/PCDashboardViewer.apk
             dist/PCDashboard/PCDashboardViewer-Android4.4-5.apk
             dist/PCDashboard/PCDashboardViewer-Android6plus.apk
           if-no-files-found: error

@@ -20,8 +20,8 @@ from tkinter import colorchooser, messagebox, ttk
 
 APP_NAME = "PcDashboard"
 APP_SUBTITLE = "System Monitoring Companion"
-APP_VERSION = "2.2.0"
-REPO_URL = "https://github.com/Arbose25/PCDashboardv2.0.0"
+APP_VERSION = "1.0.0"
+REPO_URL = "https://github.com/Arbose25/PCDashboard"
 RELEASES_URL = REPO_URL + "/releases"
 TRAY_TOOLTIP = "PcDashboard \u2014 System Monitor"
 STARTUP_TASK_NAME = "PCDashboardAutoStart"
@@ -41,6 +41,8 @@ DEFAULT_SETTINGS = {
     "minimize_to_tray": False,
     "start_minimized_on_autostart": False,
     "baobao_enabled": True,
+    "usage_warm_pct": 60,
+    "usage_hot_pct": 85,
     "temp_warm_c": 65,
     "temp_hot_c": 80,
     "temp_normal_color": "#FFFFFF",
@@ -98,6 +100,11 @@ def _hex_to_rgb(hx: str) -> tuple[int, int, int]:
         return (128, 128, 128)
 
 
+def _hex_to_colorref(hx: str) -> int:
+    r, g, b = _hex_to_rgb(hx)
+    return r | (g << 8) | (b << 16)
+
+
 def _blend_hex(c1: str, c2: str, t: float) -> str:
     t = max(0.0, min(1.0, t))
     r1, g1, b1 = _hex_to_rgb(c1)
@@ -110,7 +117,7 @@ def _blend_hex(c1: str, c2: str, t: float) -> str:
 
 def _is_light_hex(hx: str) -> bool:
     r, g, b = _hex_to_rgb(hx)
-    return (0.299 * r + 0.587 * g + 0.114 * b) > 160
+    return (0.299 * r + 0.587 * g + 0.114 * b) > 155
 
 
 def _round_rect_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list[float]:
@@ -136,6 +143,23 @@ def _draw_rounded_rect(canvas: tk.Canvas, x1, y1, x2, y2, r, **kwargs):
     return canvas.create_polygon(pts, smooth=True, splinesteps=16, **kwargs)
 
 
+def _draw_pill(canvas: tk.Canvas, x1, y1, x2, y2, fill: str, outline: str = "", width: int = 1):
+    """Draw a seamless pill shape without internal rectangle/oval seams."""
+    h = y2 - y1
+    r = h / 2.0
+    if outline:
+        canvas.create_oval(x1, y1, x1 + h, y2, fill=outline, outline="")
+        canvas.create_oval(x2 - h, y1, x2, y2, fill=outline, outline="")
+        canvas.create_rectangle(x1 + r, y1, x2 - r, y2, fill=outline, outline="")
+        canvas.create_oval(x1 + width, y1 + width, x1 + h - width, y2 - width, fill=fill, outline="")
+        canvas.create_oval(x2 - h + width, y1 + width, x2 - width, y2 - width, fill=fill, outline="")
+        canvas.create_rectangle(x1 + r, y1 + width, x2 - r, y2 - width, fill=fill, outline="")
+    else:
+        canvas.create_oval(x1, y1, x1 + h, y2, fill=fill, outline="")
+        canvas.create_oval(x2 - h, y1, x2, y2, fill=fill, outline="")
+        canvas.create_rectangle(x1 + r, y1, x2 - r, y2, fill=fill, outline="")
+
+
 def _is_valid_hex(val: str) -> bool:
     s = str(val)
     if len(s) != 7 or not s.startswith("#"):
@@ -145,6 +169,68 @@ def _is_valid_hex(val: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+def apply_dwm_titlebar_theme(root: tk.Tk, bg_hex: str, border_hex: str, text_hex: str) -> None:
+    """Blend the native Windows 11 titlebar seamlessly with the active app theme."""
+    if os.name != "nt":
+        return
+    try:
+        root.update_idletasks()
+        user32 = ctypes.windll.user32
+        dwmapi = ctypes.windll.dwmapi
+        user32.GetParent.argtypes = [wintypes.HWND]
+        user32.GetParent.restype = wintypes.HWND
+        dwmapi.DwmSetWindowAttribute.argtypes = [
+            wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+        ]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+
+        hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
+        is_dark = ctypes.c_int(0 if _is_light_hex(bg_hex) else 1)
+        caption_col = ctypes.c_uint32(_hex_to_colorref(bg_hex))
+        text_col = ctypes.c_uint32(_hex_to_colorref(text_hex))
+        border_col = ctypes.c_uint32(_hex_to_colorref(border_hex))
+
+        # DWMWA_USE_IMMERSIVE_DARK_MODE (20, fallback 19 for older Win10 builds)
+        res = dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(is_dark), ctypes.sizeof(is_dark))
+        if res != 0:
+            dwmapi.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(is_dark), ctypes.sizeof(is_dark))
+        # Win11 attributes: BORDER_COLOR (34), CAPTION_COLOR (35), TEXT_COLOR (36)
+        dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_col), ctypes.sizeof(border_col))
+        dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_col), ctypes.sizeof(caption_col))
+        dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text_col), ctypes.sizeof(text_col))
+    except Exception:
+        pass
+
+
+def build_window_icon(root: tk.Tk) -> tk.PhotoImage | None:
+    """Create a crisp monochrome circular-gauge window icon (replaces Tk feather icon)."""
+    try:
+        size = 32
+        img = tk.PhotoImage(width=size, height=size)
+        cx = cy = (size - 1) / 2.0
+        rows = []
+        for y in range(size):
+            row_colors = []
+            for x in range(size):
+                dx, dy = x - cx, y - cy
+                dist = (dx * dx + dy * dy) ** 0.5
+                if abs(dx) > 13.5 or abs(dy) > 13.5:
+                    # Slightly rounded corners
+                    row_colors.append("#000000")
+                elif 8.4 <= dist <= 11.4:
+                    row_colors.append("#FFFFFF" if not (dx < -1.0 and dy > 1.0) else "#3C3C3C")
+                elif dist <= 3.1:
+                    row_colors.append("#FFFFFF")
+                else:
+                    row_colors.append("#090909")
+            rows.append("{" + " ".join(row_colors) + "}")
+        img.put(" ".join(rows))
+        root.iconphoto(True, img)
+        return img
+    except Exception:
+        return None
 
 
 def load_themes() -> dict[str, dict]:
@@ -189,6 +275,14 @@ def load_settings(valid_themes: dict[str, dict]) -> dict:
         "minimize_to_tray", "start_minimized_on_autostart", "baobao_enabled",
     ):
         settings[bkey] = bool(settings[bkey])
+    try:
+        settings["usage_warm_pct"] = max(10, min(90, int(settings["usage_warm_pct"])))
+    except (ValueError, TypeError):
+        settings["usage_warm_pct"] = 60
+    try:
+        settings["usage_hot_pct"] = max(settings["usage_warm_pct"] + 5, min(100, int(settings["usage_hot_pct"])))
+    except (ValueError, TypeError):
+        settings["usage_hot_pct"] = max(settings["usage_warm_pct"] + 5, 85)
     try:
         settings["temp_warm_c"] = max(35, min(90, int(settings["temp_warm_c"])))
     except (ValueError, TypeError):
@@ -304,7 +398,6 @@ def find_lhm_exe() -> Path | None:
 
 
 def configure_lhm(exe: Path) -> None:
-    """Enable LHM's built-in HTTP sensor server in its adjacent .config file."""
     config = exe.with_suffix(".config")
     if config.exists():
         tree = ET.parse(config)
@@ -345,11 +438,7 @@ class RoundedCard(tk.Canvas):
         self._border = border
         self._radius = radius
         self._pad = pad
-        self._shadow = _blend_hex(bg_parent, "#FFFFFF" if _is_light_hex(bg_parent) else "#000000", 0.08 if not _is_light_hex(bg_parent) else 0.10)
-        if _is_light_hex(bg_parent):
-            self._shadow = _blend_hex(bg_parent, "#000000", 0.11)
-        else:
-            self._shadow = _blend_hex(bg_parent, "#000000", 0.65)
+        self._shadow = _blend_hex(bg_parent, "#000000", 0.12 if _is_light_hex(bg_parent) else 0.72)
         super().__init__(parent, bg=bg_parent, highlightthickness=0, bd=0, **kwargs)
         self.inner = tk.Frame(self, bg=fill)
         self._win_id = self.create_window(pad, pad, anchor="nw", window=self.inner)
@@ -357,7 +446,7 @@ class RoundedCard(tk.Canvas):
         self.bind("<Configure>", self._redraw)
 
     def _sync_height(self, _e=None) -> None:
-        req_h = self.inner.winfo_reqheight() + self._pad * 2 + 4
+        req_h = self.inner.winfo_reqheight() + self._pad * 2 + 5
         if abs(int(self.winfo_height()) - req_h) > 1 or int(self["height"]) != req_h:
             self.configure(height=req_h)
 
@@ -365,9 +454,7 @@ class RoundedCard(tk.Canvas):
         w = max(40, self.winfo_width())
         h = max(30, self.winfo_height())
         self.delete("bg")
-        # Soft layered shadow
         _draw_rounded_rect(self, 2, 4, w - 2, h - 1, self._radius, fill=self._shadow, outline="", tags="bg")
-        # Main card body
         _draw_rounded_rect(self, 1, 1, w - 3, h - 4, self._radius, fill=self._fill, outline=self._border, width=1, tags="bg")
         self.itemconfigure(self._win_id, width=max(10, w - 4 - self._pad * 2))
         self.coords(self._win_id, 1 + self._pad, 1 + self._pad)
@@ -375,7 +462,7 @@ class RoundedCard(tk.Canvas):
 
 
 class RoundedButton(tk.Canvas):
-    """Smooth rounded button with soft shadow and hover/press color animation."""
+    """Smooth rounded button with soft shadow and clear hover fill + border glow."""
 
     def __init__(
         self,
@@ -387,6 +474,7 @@ class RoundedButton(tk.Canvas):
         hover_fill: str,
         fg: str,
         border: str = "",
+        hover_border: str = "",
         radius: int = 10,
         height: int = 36,
         width: int | None = None,
@@ -401,6 +489,9 @@ class RoundedButton(tk.Canvas):
         self._hover_fill = hover_fill
         self._fg = fg
         self._border = border
+        self._hover_border = hover_border or (
+            _blend_hex(border, fg, 0.55) if border else ""
+        )
         self._radius = radius
         self._btn_h = height
         self._font = font
@@ -409,11 +500,11 @@ class RoundedButton(tk.Canvas):
         self._hover_t = 0.0
         self._anim_job = None
         self._pressed = False
-        self._shadow = _blend_hex(bg_parent, "#000000", 0.14 if _is_light_hex(bg_parent) else 0.70)
+        self._shadow = _blend_hex(bg_parent, "#000000", 0.16 if _is_light_hex(bg_parent) else 0.78)
 
         init_w = width if width else max(76, len(text) * 8 + 30)
         super().__init__(
-            parent, width=init_w, height=height + 3,
+            parent, width=init_w, height=height + 4,
             bg=bg_parent, highlightthickness=0, bd=0,
             cursor="hand2" if state == "normal" else "arrow",
         )
@@ -431,10 +522,6 @@ class RoundedButton(tk.Canvas):
             self._pressed = False
         self._draw()
 
-    def set_text(self, text: str) -> None:
-        self._text = text
-        self._draw()
-
     def _animate_to(self, target: float) -> None:
         if self._anim_job is not None:
             try:
@@ -445,14 +532,14 @@ class RoundedButton(tk.Canvas):
 
         def step():
             diff = target - self._hover_t
-            if abs(diff) < 0.08:
+            if abs(diff) < 0.06:
                 self._hover_t = target
                 self._draw()
                 self._anim_job = None
                 return
-            self._hover_t += diff * 0.35
+            self._hover_t += diff * 0.42
             self._draw()
-            self._anim_job = self.after(16, step)
+            self._anim_job = self.after(14, step)
 
         step()
 
@@ -484,19 +571,24 @@ class RoundedButton(tk.Canvas):
         self.delete("all")
         dy = 1 if self._pressed else 0
         if self._state == "disabled":
-            fill = _blend_hex(self._bg_parent, self._base_fill, 0.35)
-            fg = _blend_hex(self._bg_parent, self._fg, 0.45)
-            outline = self._border
+            fill = _blend_hex(self._bg_parent, self._base_fill, 0.30)
+            fg = _blend_hex(self._bg_parent, self._fg, 0.42)
+            outline = _blend_hex(self._bg_parent, self._border, 0.5) if self._border else ""
         else:
             fill = _blend_hex(self._base_fill, self._hover_fill, self._hover_t)
             fg = self._fg
-            outline = self._border
+            outline = (
+                _blend_hex(self._border, self._hover_border, self._hover_t)
+                if self._border
+                else ""
+            )
 
-        # Soft shadow beneath button
         if not self._pressed and self._state == "normal":
             _draw_rounded_rect(self, 2, 3, w - 2, h - 1, self._radius, fill=self._shadow, outline="")
-        # Button face
-        _draw_rounded_rect(self, 1, 1 + dy, w - 2, h - 3 + dy, self._radius, fill=fill, outline=outline, width=1 if outline else 0)
+        _draw_rounded_rect(
+            self, 1, 1 + dy, w - 2, h - 3 + dy, self._radius,
+            fill=fill, outline=outline, width=1 if outline else 0,
+        )
         if self._align == "w":
             self.create_text(14, (h - 2) / 2 + dy, text=self._text, fill=fg, font=self._font, anchor="w")
         else:
@@ -504,7 +596,7 @@ class RoundedButton(tk.Canvas):
 
 
 class ToggleSwitch(tk.Canvas):
-    """Animated pill slider toggle switch replacing sharp checkboxes."""
+    """Polished animated pill toggle switch with seamless border & hover halo."""
 
     def __init__(
         self,
@@ -514,7 +606,8 @@ class ToggleSwitch(tk.Canvas):
         bg_parent: str,
         off_color: str,
         on_color: str,
-        knob_off: str = "#B0B0B0",
+        border_off: str = "#3C3C3C",
+        knob_off: str = "#C8C8C8",
         knob_on: str = "#000000",
         state: str = "normal",
     ):
@@ -524,17 +617,21 @@ class ToggleSwitch(tk.Canvas):
         self._bg_parent = bg_parent
         self._off_color = off_color
         self._on_color = on_color
+        self._border_off = border_off
         self._knob_off = knob_off
         self._knob_on = knob_on
         self._state = state
+        self._hovered = False
         self._anim_job = None
 
         super().__init__(
-            parent, width=44, height=24, bg=bg_parent,
+            parent, width=48, height=26, bg=bg_parent,
             highlightthickness=0, bd=0,
             cursor="hand2" if state == "normal" else "arrow",
         )
         self.bind("<Button-1>", self._toggle)
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
         self._draw()
 
     def get(self) -> bool:
@@ -547,6 +644,15 @@ class ToggleSwitch(tk.Canvas):
         else:
             self._pos = 1.0 if self._value else 0.0
             self._draw()
+
+    def _on_enter(self, _e) -> None:
+        if self._state == "normal":
+            self._hovered = True
+            self._draw()
+
+    def _on_leave(self, _e) -> None:
+        self._hovered = False
+        self._draw()
 
     def _toggle(self, _e=None) -> None:
         if self._state != "normal":
@@ -567,31 +673,145 @@ class ToggleSwitch(tk.Canvas):
 
         def step():
             diff = target - self._pos
-            if abs(diff) < 0.06:
+            if abs(diff) < 0.04:
                 self._pos = target
                 self._draw()
                 self._anim_job = None
                 return
-            self._pos += diff * 0.34
+            self._pos += diff * 0.30
             self._draw()
-            self._anim_job = self.after(15, step)
+            self._anim_job = self.after(14, step)
 
         step()
 
     def _draw(self) -> None:
         self.delete("all")
-        track_col = _blend_hex(self._off_color, self._on_color, self._pos)
-        knob_col = _blend_hex(self._knob_off, self._knob_on, self._pos)
         if self._state != "normal":
-            track_col = _blend_hex(self._bg_parent, self._off_color, 0.5)
-            knob_col = _blend_hex(self._bg_parent, "#888888", 0.5)
-        # Pill track
-        self.create_oval(2, 2, 22, 22, fill=track_col, outline="")
-        self.create_oval(22, 2, 42, 22, fill=track_col, outline="")
-        self.create_rectangle(12, 2, 32, 22, fill=track_col, outline="")
-        # Sliding thumb knob
-        kx = 4 + self._pos * 20
-        self.create_oval(kx, 4, kx + 16, 20, fill=knob_col, outline="")
+            track_col = _blend_hex(self._bg_parent, self._off_color, 0.55)
+            outline_col = _blend_hex(self._bg_parent, self._border_off, 0.45)
+            knob_col = _blend_hex(self._bg_parent, "#888888", 0.55)
+        else:
+            base_off = _blend_hex(self._off_color, self._on_color, 0.14) if self._hovered else self._off_color
+            base_on = _blend_hex(self._on_color, self._bg_parent, 0.12) if self._hovered else self._on_color
+            track_col = _blend_hex(base_off, base_on, self._pos)
+            outline_col = _blend_hex(self._border_off, track_col, self._pos)
+            knob_col = _blend_hex(self._knob_off, self._knob_on, self._pos)
+
+        # Seamless outer-bordered pill track
+        _draw_pill(self, 2, 2, 46, 24, fill=track_col, outline=outline_col, width=1)
+
+        # Soft halo under knob on hover
+        kx = 5 + self._pos * 22
+        if self._hovered and self._state == "normal":
+            halo = _blend_hex(track_col, knob_col, 0.25)
+            self.create_oval(kx - 2, 3, kx + 18, 23, fill=halo, outline="")
+
+        # Crisp circular sliding knob
+        self.create_oval(kx, 5, kx + 16, 21, fill=knob_col, outline="")
+
+
+class RoundedSlider(tk.Canvas):
+    """Soft custom rounded slider with colored active track and smooth thumb knob."""
+
+    def __init__(
+        self,
+        parent,
+        min_val: int,
+        max_val: int,
+        initial: int,
+        bg_parent: str,
+        track_color: str,
+        fill_color: str,
+        thumb_color: str,
+        on_change=None,
+        on_release=None,
+        height: int = 26,
+    ):
+        self._min = float(min_val)
+        self._max = float(max_val)
+        self._val = float(max(min_val, min(max_val, initial)))
+        self._bg_parent = bg_parent
+        self._track_color = track_color
+        self._fill_color = fill_color
+        self._thumb_color = thumb_color
+        self._on_change = on_change
+        self._on_release = on_release
+        self._hovered = False
+        self._dragging = False
+        self._pad_x = 10
+
+        super().__init__(
+            parent, height=height, bg=bg_parent,
+            highlightthickness=0, bd=0, cursor="hand2",
+        )
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", self._on_press)
+        self.bind("<B1-Motion>", self._on_drag)
+        self.bind("<ButtonRelease-1>", self._on_rel)
+
+    def get(self) -> int:
+        return int(round(self._val))
+
+    def set(self, value: float, notify: bool = False) -> None:
+        self._val = float(max(self._min, min(self._max, value)))
+        self._draw()
+        if notify and self._on_change:
+            self._on_change(self.get())
+
+    def _x_to_val(self, x: float) -> float:
+        w = max(40, self.winfo_width())
+        usable = max(1, w - self._pad_x * 2)
+        ratio = max(0.0, min(1.0, (x - self._pad_x) / usable))
+        return self._min + ratio * (self._max - self._min)
+
+    def _on_enter(self, _e) -> None:
+        self._hovered = True
+        self._draw()
+
+    def _on_leave(self, _e) -> None:
+        self._hovered = False
+        self._draw()
+
+    def _on_press(self, event) -> None:
+        self._dragging = True
+        self.set(self._x_to_val(event.x), notify=True)
+
+    def _on_drag(self, event) -> None:
+        if self._dragging:
+            self.set(self._x_to_val(event.x), notify=True)
+
+    def _on_rel(self, _event) -> None:
+        if self._dragging:
+            self._dragging = False
+            self._draw()
+            if self._on_release:
+                self._on_release(self.get())
+
+    def _draw(self) -> None:
+        w = max(40, self.winfo_width())
+        h = max(20, self.winfo_height())
+        cy = h / 2.0
+        self.delete("all")
+        x1 = self._pad_x
+        x2 = w - self._pad_x
+        ratio = (self._val - self._min) / max(1.0, (self._max - self._min))
+        kx = x1 + ratio * (x2 - x1)
+
+        # Track pill
+        _draw_pill(self, x1, cy - 3.5, x2, cy + 3.5, fill=self._track_color)
+        # Active filled pill
+        if kx > x1 + 4:
+            _draw_pill(self, x1, cy - 3.5, kx, cy + 3.5, fill=self._fill_color)
+
+        # Soft outer glow when hovering/dragging
+        if self._hovered or self._dragging:
+            halo = _blend_hex(self._bg_parent, self._fill_color, 0.32)
+            self.create_oval(kx - 11, cy - 11, kx + 11, cy + 11, fill=halo, outline="")
+
+        # Thumb knob with subtle border ring
+        self.create_oval(kx - 7.5, cy - 7.5, kx + 7.5, cy + 7.5, fill=self._thumb_color, outline=self._fill_color, width=2)
 
 
 class ThemeSwatch(tk.Canvas):
@@ -607,11 +827,8 @@ class ThemeSwatch(tk.Canvas):
         text_col = info["text"]
         sub_col = info["sub"]
 
-        # Mini screen frame
         _draw_rounded_rect(self, 1, 1, 55, 39, 8, fill=bg, outline=border, width=1)
-        # Mini card inside screen
         _draw_rounded_rect(self, 5, 6, 51, 34, 5, fill=card, outline=border, width=1)
-        # Mini circular gauge ring + arc
         self.create_oval(9, 10, 29, 30, outline=track, width=3)
         if info.get("dynamic_temp"):
             self.create_arc(9, 10, 29, 30, start=90, extent=-100, style="arc", outline="#FFFFFF", width=3)
@@ -619,7 +836,6 @@ class ThemeSwatch(tk.Canvas):
             self.create_arc(9, 10, 29, 30, start=-100, extent=-70, style="arc", outline="#FF3B4E", width=3)
         else:
             self.create_arc(9, 10, 29, 30, start=90, extent=-240, style="arc", outline=gauge, width=3)
-        # Mini text bars beside gauge
         self.create_line(34, 15, 47, 15, fill=text_col, width=2, capstyle="round")
         self.create_line(34, 21, 44, 21, fill=gauge, width=2, capstyle="round")
         self.create_line(34, 26, 46, 26, fill=sub_col, width=1, capstyle="round")
@@ -702,25 +918,18 @@ class WindowsTrayIcon:
 
         class BITMAPINFOHEADER(ctypes.Structure):
             _fields_ = [
-                ("biSize", wintypes.DWORD),
-                ("biWidth", wintypes.LONG),
-                ("biHeight", wintypes.LONG),
-                ("biPlanes", wintypes.WORD),
-                ("biBitCount", wintypes.WORD),
-                ("biCompression", wintypes.DWORD),
-                ("biSizeImage", wintypes.DWORD),
-                ("biXPelsPerMeter", wintypes.LONG),
-                ("biYPelsPerMeter", wintypes.LONG),
-                ("biClrUsed", wintypes.DWORD),
+                ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
                 ("biClrImportant", wintypes.DWORD),
             ]
 
         class ICONINFO(ctypes.Structure):
             _fields_ = [
-                ("fIcon", wintypes.BOOL),
-                ("xHotspot", wintypes.DWORD),
-                ("yHotspot", wintypes.DWORD),
-                ("hbmMask", wintypes.HBITMAP),
+                ("fIcon", wintypes.BOOL), ("xHotspot", wintypes.DWORD),
+                ("yHotspot", wintypes.DWORD), ("hbmMask", wintypes.HBITMAP),
                 ("hbmColor", wintypes.HBITMAP),
             ]
 
@@ -745,7 +954,6 @@ class WindowsTrayIcon:
         bih.biHeight = -size
         bih.biPlanes = 1
         bih.biBitCount = 32
-        bih.biCompression = 0
 
         bits_ptr = ctypes.c_void_p()
         gdi32.CreateDIBSection.restype = wintypes.HBITMAP
@@ -753,9 +961,7 @@ class WindowsTrayIcon:
             wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
             ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
         ]
-        gdi32.CreateBitmap.argtypes = [
-            ctypes.c_int, ctypes.c_int, wintypes.UINT, wintypes.UINT, ctypes.c_void_p,
-        ]
+        gdi32.CreateBitmap.argtypes = [ctypes.c_int, ctypes.c_int, wintypes.UINT, wintypes.UINT, ctypes.c_void_p]
         gdi32.CreateBitmap.restype = wintypes.HBITMAP
         gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
         gdi32.DeleteObject.restype = wintypes.BOOL
@@ -775,11 +981,9 @@ class WindowsTrayIcon:
         info.fIcon = True
         info.hbmMask = hbm_mask
         info.hbmColor = hbm_color
-
         user32.CreateIconIndirect.restype = wintypes.HICON
         user32.CreateIconIndirect.argtypes = [ctypes.POINTER(ICONINFO)]
         hicon = user32.CreateIconIndirect(ctypes.byref(info))
-
         gdi32.DeleteObject(hbm_color)
         gdi32.DeleteObject(hbm_mask)
         return hicon
@@ -794,28 +998,19 @@ class WindowsTrayIcon:
 
         class WNDCLASSEXW(ctypes.Structure):
             _fields_ = [
-                ("cbSize", wintypes.UINT),
-                ("style", wintypes.UINT),
-                ("lpfnWndProc", WNDPROC),
-                ("cbClsExtra", ctypes.c_int),
-                ("cbWndExtra", ctypes.c_int),
-                ("hInstance", wintypes.HINSTANCE),
-                ("hIcon", wintypes.HICON),
-                ("hCursor", wintypes.HANDLE),
-                ("hbrBackground", wintypes.HBRUSH),
-                ("lpszMenuName", wintypes.LPCWSTR),
-                ("lpszClassName", wintypes.LPCWSTR),
-                ("hIconSm", wintypes.HICON),
+                ("cbSize", wintypes.UINT), ("style", wintypes.UINT),
+                ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE),
+                ("hIcon", wintypes.HICON), ("hCursor", wintypes.HANDLE),
+                ("hbrBackground", wintypes.HBRUSH), ("lpszMenuName", wintypes.LPCWSTR),
+                ("lpszClassName", wintypes.LPCWSTR), ("hIconSm", wintypes.HICON),
             ]
 
         class NOTIFYICONDATAW(ctypes.Structure):
             _fields_ = [
-                ("cbSize", wintypes.DWORD),
-                ("hWnd", wintypes.HWND),
-                ("uID", wintypes.UINT),
-                ("uFlags", wintypes.UINT),
-                ("uCallbackMessage", wintypes.UINT),
-                ("hIcon", wintypes.HICON),
+                ("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND),
+                ("uID", wintypes.UINT), ("uFlags", wintypes.UINT),
+                ("uCallbackMessage", wintypes.UINT), ("hIcon", wintypes.HICON),
                 ("szTip", wintypes.WCHAR * 128),
             ]
 
@@ -898,7 +1093,6 @@ class WindowsTrayIcon:
 
         self._wndproc_ref = WNDPROC(wndproc)
         self._hinstance = kernel32.GetModuleHandleW(None)
-
         wc = WNDCLASSEXW()
         wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
         wc.lpfnWndProc = self._wndproc_ref
@@ -952,13 +1146,14 @@ class WindowsTrayIcon:
 # ==============================================================================
 
 class DashboardApp:
-    SIDEBAR_TARGET_W = 192
+    SIDEBAR_W = 198
 
     def __init__(self, root: tk.Tk, autostart_launch: bool = False):
         self.root = root
         self.root.title(APP_NAME)
         self.root.geometry("760x580")
         self.root.minsize(680, 520)
+        self._win_icon = build_window_icon(self.root)
         self.events: queue.Queue[tuple[str, str]] = queue.Queue()
 
         self.themes = load_themes()
@@ -968,7 +1163,6 @@ class DashboardApp:
 
         self.adb = ROOT / "platform-tools" / "adb.exe"
         self.monitor_script = ROOT / "monitor-v6.ps1"
-        self.viewer_apk = ROOT / "PCDashboardViewer.apk"
         self.viewer_apk_legacy = ROOT / "PCDashboardViewer-Android4.4-5.apk"
         self.viewer_apk_modern = ROOT / "PCDashboardViewer-Android6plus.apk"
         self.viewer_package = "com.pcdashboard.viewer.legacy"
@@ -984,7 +1178,7 @@ class DashboardApp:
         self._hidden_to_tray = False
         self._exiting = False
         self._sidebar_open = False
-        self._sidebar_w = 0
+        self._sidebar_x = -self.SIDEBAR_W
         self._sidebar_anim_job = None
         self._current_page = "dashboard"
         self._pill_active = False
@@ -1038,12 +1232,18 @@ class DashboardApp:
         key = self.settings["android_theme"] if self.settings["sync_themes"] else self.settings["pc_theme"]
         return self.themes.get(key, self.themes.get("monochrome", FALLBACK_THEMES["monochrome"]))
 
+    def _hover_fill_for(self, base: str, t: dict) -> str:
+        # Clearly noticeable contrast shift on hover for both dark & light themes
+        target = "#000000" if _is_light_hex(base) else "#FFFFFF"
+        return _blend_hex(base, target, 0.16)
+
     def _render_shell(self) -> None:
         t = self._pc_theme()
         for child in self.root.winfo_children():
             child.destroy()
 
         self.root.configure(bg=t["bg"])
+        apply_dwm_titlebar_theme(self.root, t["bg"], t["border"], t["text"])
 
         style = ttk.Style()
         style.theme_use("clam")
@@ -1066,29 +1266,19 @@ class DashboardApp:
             selectforeground=[("readonly", t["text"])],
         )
 
-        # Horizontal split: animated left sidebar section + right main workspace
-        self.shell_frame = tk.Frame(self.root, bg=t["bg"])
-        self.shell_frame.pack(fill="both", expand=True)
+        # Fixed main workspace (NEVER resizes during sidebar slide -> zero glitches!)
+        self.main_area = tk.Frame(self.root, bg=t["bg"])
+        self.main_area.pack(fill="both", expand=True)
 
-        self.sidebar_container = tk.Frame(
-            self.shell_frame, bg=t["card"], width=self._sidebar_w,
-            highlightbackground=t["border"], highlightthickness=1 if self._sidebar_w > 4 else 0,
-        )
-        self.sidebar_container.pack(side="left", fill="y")
-        self.sidebar_container.pack_propagate(False)
-        self._build_sidebar_contents(t)
-
-        self.main_area = tk.Frame(self.shell_frame, bg=t["bg"])
-        self.main_area.pack(side="left", fill="both", expand=True)
-
-        # Header
         header = tk.Frame(self.main_area, bg=t["bg"])
         header.pack(fill="x", padx=20, pady=(14, 10))
 
         menu_btn = RoundedButton(
             header, text="\u2630", command=self._toggle_sidebar,
-            bg_parent=t["bg"], fill=t["card_alt"], hover_fill=t["ctrl_active_bg"],
-            fg=t["text"], border=t["border"], radius=10, width=42, height=36,
+            bg_parent=t["bg"], fill=t["card_alt"],
+            hover_fill=self._hover_fill_for(t["card_alt"], t),
+            fg=t["text"], border=t["border"], hover_border=t["accent"],
+            radius=10, width=42, height=36,
             font=("Segoe UI", 12, "bold"),
         )
         menu_btn.pack(side="left", padx=(0, 12))
@@ -1104,7 +1294,7 @@ class DashboardApp:
             fg=t["sub"], font=("Segoe UI", 8, "bold"),
         ).pack(anchor="w")
 
-        self.pill_canvas = tk.Canvas(header, width=90, height=28, bg=t["bg"], highlightthickness=0, bd=0)
+        self.pill_canvas = tk.Canvas(header, width=92, height=28, bg=t["bg"], highlightthickness=0, bd=0)
         self.pill_canvas.pack(side="right", pady=6)
         self._draw_pill()
 
@@ -1118,26 +1308,48 @@ class DashboardApp:
             bg=t["bg"], fg=t["muted"], font=("Segoe UI", 8),
         ).pack(side="bottom", pady=(0, 10))
 
+        # Overlay drawer (slides via place() from x=-SIDEBAR_W to x=0 -> zero body glitching!)
+        self.sidebar_panel = tk.Frame(
+            self.root, bg=t["card"],
+            highlightbackground=t["border"], highlightthickness=0,
+        )
+        self.sidebar_border = tk.Frame(self.sidebar_panel, bg=t["border"], width=1)
+        self.sidebar_border.pack(side="right", fill="y")
+        self.sidebar_inner = tk.Frame(self.sidebar_panel, bg=t["card"])
+        self.sidebar_inner.pack(side="left", fill="both", expand=True)
+
+        self.sidebar_x_pos = 0 if self._sidebar_open else -self.SIDEBAR_W
+        self._sidebar_x = self.sidebar_x_pos
+        if self._sidebar_open:
+            self.sidebar_panel.place(x=0, y=0, relheight=1.0, width=self.SIDEBAR_W)
+            self.sidebar_panel.lift()
+
         self.status_dots = {}
         self.device_combo = None
         self.start_button = None
         self.stop_button = None
-        self._show_page(self._current_page)
+        self._show_page(self._current_page, close_sidebar=False)
 
     def _build_sidebar_contents(self, t: dict) -> None:
-        for c in self.sidebar_container.winfo_children():
+        for c in self.sidebar_inner.winfo_children():
             c.destroy()
-        inner = tk.Frame(self.sidebar_container, bg=t["card"], width=self.SIDEBAR_TARGET_W)
-        inner.pack(fill="both", expand=True, padx=10, pady=16)
 
+        top = tk.Frame(self.sidebar_inner, bg=t["card"])
+        top.pack(fill="x", padx=12, pady=(16, 16))
         tk.Label(
-            inner, text=APP_NAME, bg=t["card"], fg=t["text"],
-            font=("Segoe UI", 13, "bold"), anchor="w",
-        ).pack(fill="x", padx=8, pady=(0, 2))
-        tk.Label(
-            inner, text="NAVIGATION", bg=t["card"], fg=t["muted"],
-            font=("Segoe UI", 7, "bold"), anchor="w",
-        ).pack(fill="x", padx=8, pady=(0, 14))
+            top, text=APP_NAME, bg=t["card"], fg=t["text"],
+            font=("Segoe UI", 14, "bold"), anchor="w",
+        ).pack(side="left", fill="x", expand=True)
+        RoundedButton(
+            top, text="\u2715", command=self._toggle_sidebar,
+            bg_parent=t["card"], fill=t["card_alt"],
+            hover_fill=self._hover_fill_for(t["card_alt"], t),
+            fg=t["sub"], border=t["border"], hover_border=t["accent"],
+            radius=8, width=30, height=28, font=("Segoe UI", 9, "bold"),
+        ).pack(side="right")
+
+        nav_wrap = tk.Frame(self.sidebar_inner, bg=t["card"])
+        nav_wrap.pack(fill="x", padx=10)
 
         nav_items = [
             ("dashboard", "Dashboard"),
@@ -1147,38 +1359,43 @@ class DashboardApp:
         ]
         for page_id, label in nav_items:
             active = page_id == self._current_page
+            base_bg = t["accent"] if active else t["card_alt"]
             btn = RoundedButton(
-                inner, text=label,
+                nav_wrap, text=label,
                 command=lambda p=page_id: self._show_page(p, close_sidebar=True),
                 bg_parent=t["card"],
-                fill=t["accent"] if active else t["card_alt"],
-                hover_fill=t["accent"] if active else t["ctrl_active_bg"],
+                fill=base_bg,
+                hover_fill=self._hover_fill_for(base_bg, t),
                 fg=t["accent_text"] if active else t["text"],
                 border="" if active else t["border"],
-                radius=10, width=168, height=36,
+                hover_border=t["accent"],
+                radius=10, width=172, height=38,
                 font=("Segoe UI", 9, "bold" if active else "normal"),
                 align="w",
             )
             btn.pack(fill="x", pady=3)
 
-        tk.Frame(inner, bg=t["divider"], height=1).pack(fill="x", pady=12)
+        tk.Frame(self.sidebar_inner, bg=t["divider"], height=1).pack(fill="x", padx=12, pady=12)
 
-        upd_btn = RoundedButton(
-            inner, text="Check for Updates",
+        upd_wrap = tk.Frame(self.sidebar_inner, bg=t["card"])
+        upd_wrap.pack(fill="x", padx=10)
+        RoundedButton(
+            upd_wrap, text="Check for Updates",
             command=lambda: webbrowser.open(RELEASES_URL),
             bg_parent=t["card"],
-            fill=t["card_alt"], hover_fill=t["ctrl_active_bg"],
-            fg=t["sub"], border=t["border"],
-            radius=10, width=168, height=34,
+            fill=t["card_alt"], hover_fill=self._hover_fill_for(t["card_alt"], t),
+            fg=t["text"], border=t["border"], hover_border=t["accent"],
+            radius=10, width=172, height=36,
             font=("Segoe UI", 9), align="w",
-        )
-        upd_btn.pack(fill="x", pady=2)
+        ).pack(fill="x", pady=2)
 
     def _toggle_sidebar(self) -> None:
         self._sidebar_open = not self._sidebar_open
-        self._animate_sidebar(self.SIDEBAR_TARGET_W if self._sidebar_open else 0)
+        if self._sidebar_open:
+            self.sidebar_panel.lift()
+        self._animate_sidebar(0 if self._sidebar_open else -self.SIDEBAR_W)
 
-    def _animate_sidebar(self, target: int) -> None:
+    def _animate_sidebar(self, target_x: int) -> None:
         if self._sidebar_anim_job is not None:
             try:
                 self.root.after_cancel(self._sidebar_anim_job)
@@ -1187,21 +1404,23 @@ class DashboardApp:
             self._sidebar_anim_job = None
 
         def step():
-            diff = target - self._sidebar_w
+            diff = target_x - self._sidebar_x
             if abs(diff) <= 3:
-                self._sidebar_w = target
-                self.sidebar_container.configure(
-                    width=self._sidebar_w,
-                    highlightthickness=1 if self._sidebar_w > 2 else 0,
-                )
+                self._sidebar_x = target_x
+                if target_x <= -self.SIDEBAR_W:
+                    self.sidebar_panel.place_forget()
+                else:
+                    self.sidebar_panel.place(x=self._sidebar_x, y=0, relheight=1.0, width=self.SIDEBAR_W)
+                    self.sidebar_panel.lift()
                 self._sidebar_anim_job = None
                 return
-            self._sidebar_w += int(diff * 0.34) or (1 if diff > 0 else -1)
-            self.sidebar_container.configure(
-                width=max(0, self._sidebar_w),
-                highlightthickness=1 if self._sidebar_w > 2 else 0,
-            )
-            self._sidebar_anim_job = self.root.after(14, step)
+            delta = int(diff * 0.34)
+            if delta == 0:
+                delta = 2 if diff > 0 else -2
+            self._sidebar_x += delta
+            self.sidebar_panel.place(x=self._sidebar_x, y=0, relheight=1.0, width=self.SIDEBAR_W)
+            self.sidebar_panel.lift()
+            self._sidebar_anim_job = self.root.after(12, step)
 
         step()
 
@@ -1211,7 +1430,7 @@ class DashboardApp:
         self._build_sidebar_contents(t)
         if close_sidebar and self._sidebar_open:
             self._sidebar_open = False
-            self._animate_sidebar(0)
+            self._animate_sidebar(-self.SIDEBAR_W)
         for child in self.body_frame.winfo_children():
             child.destroy()
 
@@ -1224,6 +1443,10 @@ class DashboardApp:
         elif page_id == "about":
             self._build_about_page(t)
 
+        # Keep sidebar above newly built page if currently open
+        if self._sidebar_open:
+            self.sidebar_panel.lift()
+
     def _draw_pill(self) -> None:
         if not hasattr(self, "pill_canvas") or not self.pill_canvas.winfo_exists():
             return
@@ -1232,8 +1455,9 @@ class DashboardApp:
         c.delete("all")
         fill = t["accent"] if self._pill_active else t["card_alt"]
         fg = t["accent_text"] if self._pill_active else t["sub"]
-        _draw_rounded_rect(c, 1, 1, 89, 27, 13, fill=fill, outline=t["border"] if not self._pill_active else "", width=1)
-        c.create_text(45, 14, text=self.pill_text, fill=fg, font=("Segoe UI", 8, "bold"))
+        outline = "" if self._pill_active else t["border"]
+        _draw_pill(c, 1, 1, 91, 27, fill=fill, outline=outline, width=1)
+        c.create_text(46, 14, text=self.pill_text, fill=fg, font=("Segoe UI", 8, "bold"))
 
     # ------------------------------------------------------------------
     # PAGES
@@ -1269,7 +1493,6 @@ class DashboardApp:
                 font=("Segoe UI", 10), anchor="w",
             ).pack(side="left", fill="x", expand=True)
 
-        # Device selector rounded card
         dev_card = RoundedCard(self.body_frame, t["bg"], t["card"], t["border"], radius=14, pad=12)
         dev_card.pack(fill="x", pady=(0, 14))
         dev_row = dev_card.inner
@@ -1289,12 +1512,12 @@ class DashboardApp:
         self.device_combo.pack(side="left", fill="x", expand=True, padx=14)
         RoundedButton(
             dev_row, text="Refresh", command=self.refresh_devices,
-            bg_parent=t["card"], fill=t["ctrl_bg"], hover_fill=t["ctrl_active_bg"],
-            fg=t["text"], border=t["border"], radius=9, width=88, height=32,
-            font=("Segoe UI", 9),
+            bg_parent=t["card"], fill=t["ctrl_bg"],
+            hover_fill=self._hover_fill_for(t["ctrl_bg"], t),
+            fg=t["text"], border=t["border"], hover_border=t["accent"],
+            radius=9, width=88, height=32, font=("Segoe UI", 9),
         ).pack(side="right")
 
-        # Start / Stop buttons
         btn_row = tk.Frame(self.body_frame, bg=t["bg"])
         btn_row.pack(fill="x", pady=(0, 12))
         btn_row.columnconfigure(0, weight=1)
@@ -1302,7 +1525,8 @@ class DashboardApp:
 
         self.start_button = RoundedButton(
             btn_row, text="START ALL", command=self.start_all,
-            bg_parent=t["bg"], fill=t["accent"], hover_fill=_blend_hex(t["accent"], t["bg"], 0.16),
+            bg_parent=t["bg"], fill=t["accent"],
+            hover_fill=self._hover_fill_for(t["accent"], t),
             fg=t["accent_text"], radius=12, height=44,
             font=("Segoe UI", 10, "bold"),
             state="disabled" if (self.running or self.starting) else "normal",
@@ -1311,21 +1535,22 @@ class DashboardApp:
 
         self.stop_button = RoundedButton(
             btn_row, text="STOP", command=self.stop_all,
-            bg_parent=t["bg"], fill=t["ctrl_bg"], hover_fill=t["ctrl_active_bg"],
-            fg=t["text"], border=t["border"], radius=12, height=44,
-            font=("Segoe UI", 10, "bold"),
+            bg_parent=t["bg"], fill=t["ctrl_bg"],
+            hover_fill=self._hover_fill_for(t["ctrl_bg"], t),
+            fg=t["text"], border=t["border"], hover_border=t["accent"],
+            radius=12, height=44, font=("Segoe UI", 10, "bold"),
             state="normal" if self.running else "disabled",
         )
         self.stop_button.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
-        # Open Android Dashboard (Open Log moved to Settings!)
         util_row = tk.Frame(self.body_frame, bg=t["bg"])
         util_row.pack(fill="x", pady=(0, 8))
         RoundedButton(
             util_row, text="Open Android Dashboard", command=self.open_android_dashboard,
-            bg_parent=t["bg"], fill=t["card_alt"], hover_fill=t["ctrl_active_bg"],
-            fg=t["text"], border=t["border"], radius=10, width=210, height=36,
-            font=("Segoe UI", 9, "bold"),
+            bg_parent=t["bg"], fill=t["card_alt"],
+            hover_fill=self._hover_fill_for(t["card_alt"], t),
+            fg=t["text"], border=t["border"], hover_border=t["accent"],
+            radius=10, width=212, height=36, font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
 
         tk.Label(
@@ -1334,7 +1559,6 @@ class DashboardApp:
         ).pack(pady=(10, 0))
 
     def _build_themes_page(self, t: dict) -> None:
-        # Scrollable body so all 8 themes + Dynamic Temp-Aware sliders + Baobao toggle fit comfortably
         canvas = tk.Canvas(self.body_frame, bg=t["bg"], highlightthickness=0, bd=0)
         scrollbar = ttk.Scrollbar(self.body_frame, orient="vertical", command=canvas.yview)
         scroll_inner = tk.Frame(canvas, bg=t["bg"])
@@ -1357,7 +1581,6 @@ class DashboardApp:
         tk.Label(top, text="THEMES", bg=t["bg"], fg=t["text"], font=("Segoe UI", 13, "bold")).pack(side="left")
         tk.Label(top, text="Live-syncs to Android & PC", bg=t["bg"], fg=t["sub"], font=("Segoe UI", 9)).pack(side="right", pady=3)
 
-        # Sync toggle card
         sync_card = RoundedCard(scroll_inner, t["bg"], t["card"], t["border"], radius=12, pad=10)
         sync_card.pack(fill="x", pady=(0, 10))
         sr = sync_card.inner
@@ -1369,7 +1592,7 @@ class DashboardApp:
             sr, initial=self.settings["sync_themes"],
             command=self._on_sync_themes_toggle,
             bg_parent=t["card"], off_color=t["track"], on_color=t["accent"],
-            knob_off=t["sub"], knob_on=t["accent_text"],
+            border_off=t["border"], knob_off=t["sub"], knob_on=t["accent_text"],
         ).pack(side="right", padx=2)
 
         if not self.settings["sync_themes"]:
@@ -1391,7 +1614,6 @@ class DashboardApp:
             pc_combo.bind("<<ComboboxSelected>>", on_pc_theme)
             pc_combo.pack(side="right")
 
-        # 2-column polished theme swatch cards
         grid = tk.Frame(scroll_inner, bg=t["bg"])
         grid.pack(fill="x")
         grid.columnconfigure(0, weight=1, uniform="tcol")
@@ -1430,7 +1652,7 @@ class DashboardApp:
             for w in (card, row, swatch, meta, title_lbl, desc_lbl, badge):
                 w.bind("<Button-1>", lambda _e, k=key: self._select_android_theme(k))
 
-        # Dynamic Temp-Aware custom threshold sliders & colors
+        # Dynamic Temp-Aware custom threshold sliders (Usage above Temp!) & colors
         dyn_card = RoundedCard(scroll_inner, t["bg"], t["card"], t["border"], radius=12, pad=12)
         dyn_card.pack(fill="x", pady=(10, 8))
         dc = dyn_card.inner
@@ -1440,68 +1662,105 @@ class DashboardApp:
             font=("Segoe UI", 9, "bold"), anchor="w",
         ).pack(fill="x")
         tk.Label(
-            dc, text="Customize temperature thresholds and colors for the Dynamic Temp-Aware theme.",
+            dc, text="Separate thresholds for CPU/GPU usage (%) and temperature (\u00b0C), using shared Normal / Medium / Redline colors.",
             bg=t["card"], fg=t["sub"], font=("Segoe UI", 8), anchor="w",
         ).pack(fill="x", pady=(1, 8))
 
+        # --- Usage sliders (TOP) ---
+        u_warm_row = tk.Frame(dc, bg=t["card"])
+        u_warm_row.pack(fill="x", pady=3)
+        u_warm_lbl = tk.Label(u_warm_row, text=f'Usage medium: {self.settings["usage_warm_pct"]}%',
+                              bg=t["card"], fg=t["text"], font=("Segoe UI", 9), width=19, anchor="w")
+        u_warm_lbl.pack(side="left")
+
+        u_hot_row = tk.Frame(dc, bg=t["card"])
+        u_hot_row.pack(fill="x", pady=3)
+        u_hot_lbl = tk.Label(u_hot_row, text=f'Usage redline: {self.settings["usage_hot_pct"]}%',
+                             bg=t["card"], fg=t["text"], font=("Segoe UI", 9), width=19, anchor="w")
+        u_hot_lbl.pack(side="left")
+
+        def on_uw_change(v):
+            u_warm_lbl.configure(text=f"Usage medium: {v}%")
+            if u_hot_slider.get() < v + 5:
+                u_hot_slider.set(min(100, v + 5))
+                u_hot_lbl.configure(text=f"Usage redline: {u_hot_slider.get()}%")
+
+        def on_uh_change(v):
+            min_h = u_warm_slider.get() + 5
+            if v < min_h:
+                v = min_h
+                u_hot_slider.set(v)
+            u_hot_lbl.configure(text=f"Usage redline: {v}%")
+
+        def commit_usage(_v=None):
+            self.settings["usage_warm_pct"] = u_warm_slider.get()
+            self.settings["usage_hot_pct"] = max(self.settings["usage_warm_pct"] + 5, u_hot_slider.get())
+            save_settings(self.settings)
+
+        u_warm_slider = RoundedSlider(
+            u_warm_row, 10, 90, self.settings["usage_warm_pct"],
+            t["card"], t["track"], self.settings["temp_warm_color"], t["text"],
+            on_change=on_uw_change, on_release=commit_usage,
+        )
+        u_warm_slider.pack(side="left", fill="x", expand=True, padx=8)
+
+        u_hot_slider = RoundedSlider(
+            u_hot_row, 15, 100, self.settings["usage_hot_pct"],
+            t["card"], t["track"], self.settings["temp_hot_color"], t["text"],
+            on_change=on_uh_change, on_release=commit_usage,
+        )
+        u_hot_slider.pack(side="left", fill="x", expand=True, padx=8)
+
+        tk.Frame(dc, bg=t["divider"], height=1).pack(fill="x", pady=6)
+
+        # --- Temp sliders (BELOW usage sliders) ---
         warm_row = tk.Frame(dc, bg=t["card"])
         warm_row.pack(fill="x", pady=3)
-        warm_val_lbl = tk.Label(warm_row, text=f'Medium temp: {self.settings["temp_warm_c"]}\u00b0C',
-                                bg=t["card"], fg=t["text"], font=("Segoe UI", 9), width=18, anchor="w")
+        warm_val_lbl = tk.Label(warm_row, text=f'Temp medium: {self.settings["temp_warm_c"]}\u00b0C',
+                                bg=t["card"], fg=t["text"], font=("Segoe UI", 9), width=19, anchor="w")
         warm_val_lbl.pack(side="left")
-
-        warm_scale = tk.Scale(
-            warm_row, from_=35, to=90, orient="horizontal", showvalue=False,
-            bg=t["card"], fg=t["text"], troughcolor=t["track"],
-            activebackground=self.settings["temp_warm_color"],
-            highlightthickness=0, bd=0, length=200,
-        )
-        warm_scale.set(self.settings["temp_warm_c"])
-        warm_scale.pack(side="left", fill="x", expand=True, padx=10)
 
         hot_row = tk.Frame(dc, bg=t["card"])
         hot_row.pack(fill="x", pady=3)
-        hot_val_lbl = tk.Label(hot_row, text=f'Redline temp: {self.settings["temp_hot_c"]}\u00b0C',
-                               bg=t["card"], fg=t["text"], font=("Segoe UI", 9), width=18, anchor="w")
+        hot_val_lbl = tk.Label(hot_row, text=f'Temp redline: {self.settings["temp_hot_c"]}\u00b0C',
+                               bg=t["card"], fg=t["text"], font=("Segoe UI", 9), width=19, anchor="w")
         hot_val_lbl.pack(side="left")
 
-        hot_scale = tk.Scale(
-            hot_row, from_=40, to=105, orient="horizontal", showvalue=False,
-            bg=t["card"], fg=t["text"], troughcolor=t["track"],
-            activebackground=self.settings["temp_hot_color"],
-            highlightthickness=0, bd=0, length=200,
-        )
-        hot_scale.set(self.settings["temp_hot_c"])
-        hot_scale.pack(side="left", fill="x", expand=True, padx=10)
+        def on_warm_change(v):
+            warm_val_lbl.configure(text=f"Temp medium: {v}\u00b0C")
+            if hot_slider.get() < v + 5:
+                hot_slider.set(min(105, v + 5))
+                hot_val_lbl.configure(text=f"Temp redline: {hot_slider.get()}\u00b0C")
 
-        def on_warm_move(val):
-            w_val = int(float(val))
-            warm_val_lbl.configure(text=f"Medium temp: {w_val}\u00b0C")
-            if int(hot_scale.get()) < w_val + 5:
-                hot_scale.set(min(105, w_val + 5))
-                hot_val_lbl.configure(text=f"Redline temp: {int(hot_scale.get())}\u00b0C")
+        def on_hot_change(v):
+            min_h = warm_slider.get() + 5
+            if v < min_h:
+                v = min_h
+                hot_slider.set(v)
+            hot_val_lbl.configure(text=f"Temp redline: {v}\u00b0C")
 
-        def on_hot_move(val):
-            h_val = int(float(val))
-            min_h = int(warm_scale.get()) + 5
-            if h_val < min_h:
-                h_val = min_h
-                hot_scale.set(h_val)
-            hot_val_lbl.configure(text=f"Redline temp: {h_val}\u00b0C")
-
-        def commit_thresholds(_e=None):
-            self.settings["temp_warm_c"] = int(warm_scale.get())
-            self.settings["temp_hot_c"] = max(self.settings["temp_warm_c"] + 5, int(hot_scale.get()))
+        def commit_temp(_v=None):
+            self.settings["temp_warm_c"] = warm_slider.get()
+            self.settings["temp_hot_c"] = max(self.settings["temp_warm_c"] + 5, hot_slider.get())
             save_settings(self.settings)
 
-        warm_scale.configure(command=on_warm_move)
-        hot_scale.configure(command=on_hot_move)
-        warm_scale.bind("<ButtonRelease-1>", commit_thresholds)
-        hot_scale.bind("<ButtonRelease-1>", commit_thresholds)
+        warm_slider = RoundedSlider(
+            warm_row, 35, 90, self.settings["temp_warm_c"],
+            t["card"], t["track"], self.settings["temp_warm_color"], t["text"],
+            on_change=on_warm_change, on_release=commit_temp,
+        )
+        warm_slider.pack(side="left", fill="x", expand=True, padx=8)
+
+        hot_slider = RoundedSlider(
+            hot_row, 40, 105, self.settings["temp_hot_c"],
+            t["card"], t["track"], self.settings["temp_hot_color"], t["text"],
+            on_change=on_hot_change, on_release=commit_temp,
+        )
+        hot_slider.pack(side="left", fill="x", expand=True, padx=8)
 
         # Color pickers for Normal / Medium / Redline
         col_row = tk.Frame(dc, bg=t["card"])
-        col_row.pack(fill="x", pady=(8, 2))
+        col_row.pack(fill="x", pady=(10, 2))
         for label, key in (
             ("Normal", "temp_normal_color"),
             ("Medium", "temp_warm_color"),
@@ -1512,12 +1771,12 @@ class DashboardApp:
             RoundedButton(
                 col_row, text=f"{label}  {hx}",
                 command=lambda k=key, lb=label: self._pick_temp_color(k, lb),
-                bg_parent=t["card"], fill=hx, hover_fill=_blend_hex(hx, "#888888", 0.2),
-                fg=fg, border=t["border"], radius=8, width=148, height=30,
-                font=("Segoe UI", 8, "bold"),
+                bg_parent=t["card"], fill=hx,
+                hover_fill=_blend_hex(hx, "#000000" if _is_light_hex(hx) else "#FFFFFF", 0.18),
+                fg=fg, border=t["border"], hover_border=t["accent"],
+                radius=8, width=148, height=30, font=("Segoe UI", 8, "bold"),
             ).pack(side="left", padx=(0, 8))
 
-        # Turn Baobao On/Off (at the very bottom of Themes as requested)
         dog_card = RoundedCard(scroll_inner, t["bg"], t["card"], t["border"], radius=12, pad=12)
         dog_card.pack(fill="x", pady=(2, 10))
         dr = dog_card.inner
@@ -1533,7 +1792,7 @@ class DashboardApp:
             dr, initial=self.settings["baobao_enabled"],
             command=self._on_baobao_toggle,
             bg_parent=t["card"], off_color=t["track"], on_color=t["accent"],
-            knob_off=t["sub"], knob_on=t["accent_text"],
+            border_off=t["border"], knob_off=t["sub"], knob_on=t["accent_text"],
         ).pack(side="right", padx=2)
 
     def _build_settings_page(self, t: dict) -> None:
@@ -1559,7 +1818,7 @@ class DashboardApp:
             sw = ToggleSwitch(
                 r, initial=initial, command=cmd,
                 bg_parent=t["card"], off_color=t["track"], on_color=t["accent"],
-                knob_off=t["sub"], knob_on=t["accent_text"],
+                border_off=t["border"], knob_off=t["sub"], knob_on=t["accent_text"],
                 state="normal" if enabled else "disabled",
             )
             sw.pack(side="right", padx=2)
@@ -1624,26 +1883,28 @@ class DashboardApp:
         unit_combo.bind("<<ComboboxSelected>>", lambda _e: self._save_dropdown_settings())
         unit_combo.pack(side="left", padx=(10, 0))
 
-        # Action buttons (Open Log moved here!)
         actions = tk.Frame(self.body_frame, bg=t["bg"])
         actions.pack(fill="x", pady=(2, 6))
         RoundedButton(
             actions, text="Open Log", command=self.open_log,
-            bg_parent=t["bg"], fill=t["card_alt"], hover_fill=t["ctrl_active_bg"],
-            fg=t["text"], border=t["border"], radius=10, width=120, height=34,
-            font=("Segoe UI", 9),
+            bg_parent=t["bg"], fill=t["card_alt"],
+            hover_fill=self._hover_fill_for(t["card_alt"], t),
+            fg=t["text"], border=t["border"], hover_border=t["accent"],
+            radius=10, width=120, height=34, font=("Segoe UI", 9),
         ).pack(side="left", padx=(0, 8))
         RoundedButton(
             actions, text="Open App Folder", command=self._open_app_folder,
-            bg_parent=t["bg"], fill=t["card_alt"], hover_fill=t["ctrl_active_bg"],
-            fg=t["text"], border=t["border"], radius=10, width=148, height=34,
-            font=("Segoe UI", 9),
+            bg_parent=t["bg"], fill=t["card_alt"],
+            hover_fill=self._hover_fill_for(t["card_alt"], t),
+            fg=t["text"], border=t["border"], hover_border=t["accent"],
+            radius=10, width=148, height=34, font=("Segoe UI", 9),
         ).pack(side="left")
         RoundedButton(
             actions, text="Reset Settings", command=self._reset_settings,
-            bg_parent=t["bg"], fill=t["card_alt"], hover_fill=t["ctrl_active_bg"],
-            fg=t["sub"], border=t["border"], radius=10, width=136, height=34,
-            font=("Segoe UI", 9),
+            bg_parent=t["bg"], fill=t["card_alt"],
+            hover_fill=self._hover_fill_for(t["card_alt"], t),
+            fg=t["sub"], border=t["border"], hover_border=t["accent"],
+            radius=10, width=136, height=34, font=("Segoe UI", 9),
         ).pack(side="right")
 
         tk.Label(
@@ -1695,9 +1956,10 @@ class DashboardApp:
         RoundedButton(
             inner, text="Check for Updates",
             command=lambda: webbrowser.open(RELEASES_URL),
-            bg_parent=t["card"], fill=t["ctrl_bg"], hover_fill=t["ctrl_active_bg"],
-            fg=t["text"], border=t["border"], radius=10, width=165, height=34,
-            font=("Segoe UI", 9, "bold"),
+            bg_parent=t["card"], fill=t["ctrl_bg"],
+            hover_fill=self._hover_fill_for(t["ctrl_bg"], t),
+            fg=t["text"], border=t["border"], hover_border=t["accent"],
+            radius=10, width=165, height=34, font=("Segoe UI", 9, "bold"),
         ).pack(anchor="w", pady=(0, 10))
 
         tk.Label(inner, text="Developed by Auritra Bose  \u00b7  GitHub: Arbose25",
@@ -1735,7 +1997,7 @@ class DashboardApp:
         self.message_var.set("Baobao companion " + ("enabled." if enabled else "disabled."))
 
     def _pick_temp_color(self, key: str, label: str) -> None:
-        chosen = colorchooser.askcolor(color=self.settings[key], title=f"Select {label} Temperature Color")
+        chosen = colorchooser.askcolor(color=self.settings[key], title=f"Select {label} Color")
         if chosen and chosen[1]:
             self.settings[key] = chosen[1].upper()
             save_settings(self.settings)
@@ -2006,6 +2268,18 @@ class DashboardApp:
             "Check whether another program is using that port or whether Windows blocked the app."
         )
 
+    def _select_viewer_apk(self, device: str) -> tuple[Path, str]:
+        sdk_result = run_capture([
+            str(self.adb), "-s", device, "shell", "getprop", "ro.build.version.sdk"
+        ], timeout=15)
+        try:
+            android_api = int(sdk_result.stdout.strip())
+        except (ValueError, AttributeError):
+            android_api = 19
+        if android_api >= 23:
+            return self.viewer_apk_modern, "com.pcdashboard.viewer.modern"
+        return self.viewer_apk_legacy, "com.pcdashboard.viewer.legacy"
+
     def start_all(self) -> None:
         if self.running or self.starting:
             return
@@ -2034,21 +2308,7 @@ class DashboardApp:
             if state.returncode != 0 or state.stdout.strip() != "device":
                 raise RuntimeError("The selected Android device is not authorized or is disconnected.")
 
-            sdk_result = run_capture([
-                str(self.adb), "-s", device, "shell", "getprop", "ro.build.version.sdk"
-            ], timeout=15)
-            try:
-                android_api = int(sdk_result.stdout.strip())
-            except (ValueError, AttributeError):
-                android_api = 19
-            if android_api >= 23:
-                selected_viewer = self.viewer_apk_modern
-                self.viewer_package = "com.pcdashboard.viewer.modern"
-            else:
-                selected_viewer = self.viewer_apk_legacy
-                self.viewer_package = "com.pcdashboard.viewer.legacy"
-            if not selected_viewer.is_file():
-                selected_viewer = self.viewer_apk
+            selected_viewer, self.viewer_package = self._select_viewer_apk(device)
 
             env = os.environ.copy()
             env["PCDASHBOARD_ROOT"] = str(ROOT)
@@ -2100,7 +2360,7 @@ class DashboardApp:
                 raise RuntimeError("Could not transfer index.html to the Android device:\n" + push.stderr)
             self.post("status", "adb|Connected: " + device)
             if not selected_viewer.is_file():
-                raise RuntimeError("The Android viewer APK is missing from the application folder.")
+                raise RuntimeError(f"Missing Android viewer APK: {selected_viewer.name}")
             install = run_capture([
                 str(self.adb), "-s", device, "install", "-r", str(selected_viewer)
             ], timeout=90)
@@ -2147,18 +2407,7 @@ class DashboardApp:
             return
         try:
             if not self.running:
-                sdk_result = run_capture([
-                    str(self.adb), "-s", device, "shell", "getprop", "ro.build.version.sdk"
-                ], timeout=10)
-                try:
-                    android_api = int(sdk_result.stdout.strip())
-                except (ValueError, AttributeError):
-                    android_api = 19
-                self.viewer_package = (
-                    "com.pcdashboard.viewer.modern"
-                    if android_api >= 23
-                    else "com.pcdashboard.viewer.legacy"
-                )
+                _, self.viewer_package = self._select_viewer_apk(device)
             result = run_capture([
                 str(self.adb), "-s", device, "shell", "am", "start",
                 "-n", self.viewer_package + "/com.pcdashboard.viewer.MainActivity",
@@ -2217,7 +2466,6 @@ class DashboardApp:
                     run_capture([str(self.adb), "kill-server"], timeout=5)
                 except Exception:
                     pass
-            # Ensure no adb.exe / LibreHardwareMonitor.exe / monitor-v6.ps1 from this folder lingers.
             kill_processes_in_root()
 
     def stop_all(self) -> None:

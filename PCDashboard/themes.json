@@ -180,7 +180,9 @@
       "temp_warm": "#FFB000",
       "temp_hot": "#FF3B4E",
       "temp_warm_c": 65,
-      "temp_hot_c": 80
+      "temp_hot_c": 80,
+      "usage_warm_pct": 60,
+      "usage_hot_pct": 85
     }
   }
 }

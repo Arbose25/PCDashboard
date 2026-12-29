@@ -1,16 +1,18 @@
-#define AppName "PcDashboard V2"
-#define AppVersion "2.2.0"
+#define AppName "PcDashboard"
+#define AppVersion "1.0.0"
 
 [Setup]
 AppId={{B72F7E83-2C2D-4B87-A6D3-BF6B0A72D3E1}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=Auritra Bose
-DefaultDirName={autopf}\PCDashboardV2
-DefaultGroupName=PcDashboard V2
+AppPublisherURL=https://github.com/Arbose25/PCDashboard
+AppSupportURL=https://github.com/Arbose25/PCDashboard/releases
+DefaultDirName={autopf}\PcDashboard
+DefaultGroupName=PcDashboard
 SourceDir=..
 OutputDir=dist
-OutputBaseFilename=PCDashboard-V2-Setup-Windows-x64
+OutputBaseFilename=PcDashboard_v1.0.0-Setup-Windows-x64
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=admin
 Compression=lzma2

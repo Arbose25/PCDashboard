@@ -420,6 +420,8 @@ $appSettings = @{
     temp_unit = "C"
     show_spotify = $true
     baobao_enabled = $true
+    usage_warm_pct = 60
+    usage_hot_pct = 85
     temp_warm_c = 65
     temp_hot_c = 80
     temp_normal_color = "#FFFFFF"
@@ -457,6 +459,13 @@ function Update-SettingsIfChanged {
         if ($null -ne $obj.baobao_enabled) {
             $script:appSettings.baobao_enabled = [bool]$obj.baobao_enabled
         }
+        if ($null -ne $obj.usage_warm_pct) {
+            $script:appSettings.usage_warm_pct = [math]::Max(10, [math]::Min(90, [int]$obj.usage_warm_pct))
+        }
+        if ($null -ne $obj.usage_hot_pct) {
+            $minHotPct = [int]$script:appSettings.usage_warm_pct + 5
+            $script:appSettings.usage_hot_pct = [math]::Max($minHotPct, [math]::Min(100, [int]$obj.usage_hot_pct))
+        }
         if ($null -ne $obj.temp_warm_c) {
             $script:appSettings.temp_warm_c = [math]::Max(35, [math]::Min(90, [int]$obj.temp_warm_c))
         }
@@ -492,6 +501,13 @@ function Get-TempArcColor($theme, [double]$tempC, [bool]$valid) {
     if (-not $valid -or -not [bool]$theme.dynamic_temp) { return [string]$theme.gauge }
     if ($tempC -ge [double]$script:appSettings.temp_hot_c) { return [string]$script:appSettings.temp_hot_color }
     if ($tempC -ge [double]$script:appSettings.temp_warm_c) { return [string]$script:appSettings.temp_warm_color }
+    return [string]$script:appSettings.temp_normal_color
+}
+
+function Get-UsageArcColor($theme, [double]$pct) {
+    if (-not [bool]$theme.dynamic_temp) { return [string]$theme.gauge }
+    if ($pct -ge [double]$script:appSettings.usage_hot_pct) { return [string]$script:appSettings.temp_hot_color }
+    if ($pct -ge [double]$script:appSettings.usage_warm_pct) { return [string]$script:appSettings.temp_warm_color }
     return [string]$script:appSettings.temp_normal_color
 }
 
@@ -1115,15 +1131,17 @@ try {
         $cpuTempValid = [double]::TryParse([string]$cpuTemp, [System.Globalization.NumberStyles]::Float, $invCulture, [ref]$cpuTempNumber)
         $gpuTempValid = [double]::TryParse([string]$gpuTemp, [System.Globalization.NumberStyles]::Float, $invCulture, [ref]$gpuTempNumber)
 
-        $cpuArcColor = Get-TempArcColor $theme $cpuTempNumber $cpuTempValid
-        $gpuArcColor = Get-TempArcColor $theme $gpuTempNumber $gpuTempValid
+        $cpuTempArcColor = Get-TempArcColor $theme $cpuTempNumber $cpuTempValid
+        $gpuTempArcColor = Get-TempArcColor $theme $gpuTempNumber $gpuTempValid
+        $cpuUsageArcColor = Get-UsageArcColor $theme $cpu
+        $gpuUsageArcColor = Get-UsageArcColor $theme $gpu
         $cpuDogCell = Get-BaobaoCell $theme $cpuTempNumber $cpuTempValid
         $gpuDogCell = Get-BaobaoCell $theme $gpuTempNumber $gpuTempValid
         $baseGaugeColor = [string]$theme.gauge
         $trackColor = [string]$theme.track
 
-        $cpuGraph = Make-Graph $cpu $cpuArcColor $trackColor
-        $gpuGraph = Make-Graph $gpu $gpuArcColor $trackColor
+        $cpuGraph = Make-Graph $cpu $cpuUsageArcColor $trackColor
+        $gpuGraph = Make-Graph $gpu $gpuUsageArcColor $trackColor
         $ramGraph = Make-Graph $ramPercent $baseGaugeColor $trackColor
         $diskGraph = Make-Graph $disk $baseGaugeColor $trackColor
 
@@ -1131,7 +1149,7 @@ try {
             $cpuTempShown = if ($tempUnit -eq "F") { [math]::Round(($cpuTempNumber * 9 / 5) + 32, 0) } else { $cpuTempNumber }
             $cpuTempGaugeText = $cpuTempShown.ToString($invCulture) + "&#176;"
             $cpuTempDisplay = $cpuTempGaugeText + $tempUnit
-            $cpuTempGraph = Make-Graph $cpuTempNumber $cpuArcColor $trackColor $cpuTempGaugeText
+            $cpuTempGraph = Make-Graph $cpuTempNumber $cpuTempArcColor $trackColor $cpuTempGaugeText
         }
         else {
             $cpuTempDisplay = "N/A"
@@ -1142,7 +1160,7 @@ try {
             $gpuTempShown = if ($tempUnit -eq "F") { [math]::Round(($gpuTempNumber * 9 / 5) + 32, 0) } else { $gpuTempNumber }
             $gpuTempGaugeText = $gpuTempShown.ToString($invCulture) + "&#176;"
             $gpuTempDisplay = $gpuTempGaugeText + $tempUnit
-            $gpuTempGraph = Make-Graph $gpuTempNumber $gpuArcColor $trackColor $gpuTempGaugeText
+            $gpuTempGraph = Make-Graph $gpuTempNumber $gpuTempArcColor $trackColor $gpuTempGaugeText
         }
         else {
             $gpuTempDisplay = "N/A"

@@ -10,8 +10,8 @@ android {
         applicationId 'com.pcdashboard.viewer'
         minSdk 19
         targetSdk 28
-        versionCode 3
-        versionName '2.1.0'
+        versionCode 4
+        versionName '1.0.0'
     }
 
     flavorDimensions += 'androidCompatibility'
