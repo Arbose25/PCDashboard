@@ -417,6 +417,8 @@ $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
 
     $cpuGraph = Make-Graph $cpuHistory "#FFFFFF"
     $gpuGraph = Make-Graph $gpuHistory "#FFFFFF"
+    $ramGraph = Make-Graph @($ramPercent) "#FFFFFF"
+    $diskGraph = Make-Graph @($disk) "#FFFFFF"
 
     # --------------------------------------
     # CREATE MONOCHROME DASHBOARD
@@ -424,78 +426,55 @@ $spotifyStatusHTML = [System.Net.WebUtility]::HtmlEncode($spotifyStatus)
 
     $html = @"
 <!DOCTYPE html>
-<html>
-
-<head>
-
+<html><head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta http-equiv="refresh" content="10">
-
-<title>PC Dashboard V4</title>
-
+<title>PC Dashboard</title>
 <style>
-* { box-sizing:border-box; }
-body { margin:0; padding:12px 18px; background:#000000; color:#f5f5f5; font-family:Arial,sans-serif; }
-.header { display:flex; align-items:center; justify-content:space-between; margin:0 2px 12px; }
-.header-left { text-align:left; }
-.header-right { text-align:right; }
-h2 { margin:0; font-size:19px; letter-spacing:1.8px; font-weight:600; }
-.date { color:#858585; font-size:11px; margin-top:3px; }
-.clock { font-size:16px; font-weight:600; }
-.grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-.card { min-height:76px; padding:10px 13px; background:#090909; border:1px solid #303030; border-radius:8px; text-align:left; }
-.label { color:#a5a5a5; font-size:11px; font-weight:600; letter-spacing:1.5px; }
-.value { color:#fafafa; font-size:28px; font-weight:600; margin:5px 0 2px; }
-.small { color:#b0b0b0; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.temp { color:#bcbcbc; font-size:15px; font-weight:400; margin-left:7px; }
-.graphs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:8px; }
-.graph { display:flex; align-items:center; justify-content:space-between; min-height:112px; padding:7px 15px; background:#101010; border:1px solid #262626; border-radius:8px; text-align:left; }
-.graph-meta { display:flex; flex-direction:column; gap:5px; }
-.graph svg { width:106px; height:106px; flex-shrink:0; }
-.graph-footer { color:#777; font-size:9px; }
-.music-panel { display:flex; align-items:center; gap:12px; margin-top:8px; padding:8px 12px; min-height:80px; background:#101010; border:1px solid #262626; border-radius:8px; text-align:left; }
-.album-art { width:62px; height:62px; border-radius:5px; object-fit:cover; }
-.music-info { min-width:0; flex:1; }
-.music-heading { color:#999; font-size:10px; font-weight:600; letter-spacing:1.2px; }
-.music-status { float:right; color:#aaa; font-size:10px; }
-.music-title { margin-top:5px; color:#f5f5f5; font-size:14px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.music-artist,.music-album { margin-top:2px; color:#aaa; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.network { margin-top:8px; }
-.network .card { min-height:52px; }
-.network .value { font-size:18px; margin:3px 0 0; }
-.footer { padding-top:7px; color:#777; font-size:9px; text-align:center; letter-spacing:.3px; }
-</style>
-
-</head>
-
-<body>
-<div class="header">
-  <div class="header-left"><h2>SYSTEM MONITOR</h2><div class="date">$date</div></div>
-  <div class="header-right"><div class="clock">$time</div><div class="date">WINDOWS 11</div></div>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;background:#000;color:#f5f5f5;font-family:Arial,sans-serif;overflow:hidden}
+body{padding:8px 10px;display:flex;flex-direction:column;gap:6px}
+.header{height:28px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #252525;padding:0 2px 5px;flex-shrink:0}
+.brand{font-size:15px;font-weight:700;letter-spacing:1.2px}.meta{font-size:9px;color:#bbb}
+.grid{display:grid;gap:6px;min-height:0}
+.top-grid{grid-template-columns:1fr 1fr;flex:1.15}
+.three-grid{grid-template-columns:repeat(3,minmax(0,1fr));flex:1}
+.card{min-width:0;min-height:0;padding:6px 8px;background:#090909;border:1px solid #303030;border-radius:7px;display:flex;align-items:center;gap:7px;overflow:hidden}
+.gauge{width:70px;height:70px;flex-shrink:0}
+.info{min-width:0;flex:1;overflow:hidden}
+.heading{font-size:11px;font-weight:700;margin-bottom:3px}
+.sub{font-size:8px;color:#aaa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:4px}
+.value{font-size:13px;font-weight:700;margin:3px 0}
+.small{font-size:8px;color:#bbb;line-height:1.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.music{height:58px;flex-shrink:0;display:flex;align-items:center;gap:9px;padding:5px 8px;background:#090909;border:1px solid #303030;border-radius:7px}
+.album{width:44px;height:44px;object-fit:cover;border-radius:4px;flex-shrink:0}
+.music-info{min-width:0;flex:1}.music-status{font-size:7px;color:#888}
+.music-title{font-size:10px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.music-artist{font-size:8px;color:#aaa;margin-top:2px}
+.controls{font-size:13px;white-space:nowrap;letter-spacing:5px}
+.progress{width:25%;min-width:65px}.track{height:4px;background:#292929;border-radius:4px}
+.track i{display:block;width:0;height:100%;background:#fff}
+.times{display:flex;justify-content:space-between;font-size:7px;color:#888;margin-top:3px}
+@media(max-height:540px){body{padding:5px 7px;gap:4px}.grid{gap:4px}.card{padding:4px 6px}.gauge{width:60px;height:60px}.music{height:52px}.album{width:38px;height:38px}}
+</style></head><body>
+<div class="header"><div class="brand">PC DASHBOARD</div><div class="meta">USB CONNECTED &nbsp; | &nbsp; $date &nbsp; $time</div></div>
+<div class="grid top-grid">
+ <section class="card">$cpuGraph<div class="info"><div class="heading">CPU</div><div class="sub">$processorNameHTML</div><div class="value">$cpu% &nbsp; · &nbsp; $cpuTemp&deg;C</div><div class="small">Processor utilization</div></div></section>
+ <section class="card">$gpuGraph<div class="info"><div class="heading">GPU</div><div class="sub">$gpuNameHTML</div><div class="value">$gpu% &nbsp; · &nbsp; $gpuTemp&deg;C</div><div class="small">Graphics utilization</div></div></section>
 </div>
-<div class="grid">
-  <div class="card"><div class="label">CPU</div><div class="value">$cpu%<span class="temp">$cpuTemp&deg;C</span></div><div class="small">$processorNameHTML</div></div>
-  <div class="card"><div class="label">GPU</div><div class="value">$gpu%<span class="temp">$gpuTemp&deg;C</span></div><div class="small">$gpuNameHTML</div></div>
-  <div class="card"><div class="label">MEMORY</div><div class="value">$ramPercent%</div><div class="small">$usedRAM / $([math]::Round($totalRAM,1)) GB</div></div>
-  <div class="card"><div class="label">DISK ACTIVITY</div><div class="value">$disk%</div><div class="small">PHYSICAL DISK</div></div>
+<div class="grid three-grid">
+ <section class="card">$ramGraph<div class="info"><div class="heading">RAM</div><div class="sub">Memory</div><div class="value">$ramPercent%</div><div class="small">$usedRAM / $([math]::Round($totalRAM,1)) GB</div></div></section>
+ <section class="card">$diskGraph<div class="info"><div class="heading">DISK ACTIVITY</div><div class="sub">Physical disk</div><div class="value">$disk%</div><div class="small">System storage activity</div></div></section>
+ <section class="card"><div class="info"><div class="heading">INTERFACES</div><div class="small">Download: $download MB/s</div><div class="small">Upload: $upload MB/s</div><div class="small">Uptime: $uptimeText</div></div></section>
 </div>
-<div class="graphs">
-  <div class="graph"><div class="graph-meta"><div class="label">CPU USAGE</div><div class="value">$cpu%</div><div class="graph-footer">LIVE · 0–100%</div></div>$cpuGraph</div>
-  <div class="graph"><div class="graph-meta"><div class="label">GPU USAGE</div><div class="value">$gpu%</div><div class="graph-footer">LIVE · 0–100%</div></div>$gpuGraph</div>
+<div class="grid three-grid">
+ <section class="card"><div class="info"><div class="heading">CPU TEMPERATURE</div><div class="value">$cpuTemp&deg;C</div><div class="small">Processor sensor</div></div></section>
+ <section class="card"><div class="info"><div class="heading">GPU TEMPERATURE</div><div class="value">$gpuTemp&deg;C</div><div class="small">Graphics sensor</div></div></section>
+ <section class="card"><div class="info"><div class="heading">SYSTEM</div><div class="value">$time</div><div class="small">$date</div></div></section>
 </div>
-<div class="music-panel">
-  <img class="album-art" src="album_art.jpg" alt="Album artwork">
-  <div class="music-info"><div class="music-heading">NOW PLAYING <span class="music-status">$spotifyStatusHTML</span></div>
-  <div class="music-title">$spotifyTitleHTML</div><div class="music-artist">$spotifyArtistHTML</div><div class="music-album">$spotifyAlbumHTML</div></div>
-</div>
-<div class="grid network">
-  <div class="card"><div class="label">DOWNLOAD</div><div class="value">$download MB/s</div></div>
-  <div class="card"><div class="label">UPLOAD</div><div class="value">$upload MB/s</div></div>
-</div>
-<div class="footer">SYSTEM UPTIME: $uptimeText &nbsp; · &nbsp; MONOCHROME EDITION &nbsp; · &nbsp; UPDATED: $time</div>
-</body>
-</html>
+<div class="music"><img class="album" src="album_art.jpg" alt="Album artwork"><div class="music-info"><div class="music-status">NOW PLAYING · $spotifyStatusHTML</div><div class="music-title">$spotifyTitleHTML</div><div class="music-artist">$spotifyArtistHTML</div></div><div class="controls">⇄　◀　Ⅱ　▶　↻</div><div class="progress"><div class="track"><i></i></div><div class="times"><span>--:--</span><span>--:--</span></div></div></div>
+</body></html>
 "@
 
     # --------------------------------------
