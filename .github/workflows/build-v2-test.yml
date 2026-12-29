@@ -157,5 +157,7 @@ jobs:
             dist/PCDashboard-Setup-Windows-x64.exe
             dist/PCDashboard/PCDashboard.exe
             dist/PCDashboard/PCDashboardViewer.apk
+            dist/PCDashboard/PCDashboardViewer-Android4.4-5.apk
+            dist/PCDashboard/PCDashboardViewer-Android6plus.apk
           if-no-files-found: error
           retention-days: 30
