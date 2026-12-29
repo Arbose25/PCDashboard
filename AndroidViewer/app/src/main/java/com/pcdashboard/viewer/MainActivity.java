@@ -63,7 +63,7 @@ public class MainActivity extends Activity {
             } else {
                 lastLoadedModified = -1L;
                 lastLoadedLength = -1L;
-                showMessage("Waiting for PC Dashboard over USB...\nConnect the device to your PC and start PC Dashboard.");
+                showMessage("Waiting for PcDashboard over USB...\nConnect the device to your PC and start PcDashboard.");
             }
             handler.postDelayed(this, CHECK_INTERVAL_MS);
         }

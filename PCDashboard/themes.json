@@ -157,7 +157,7 @@
     },
     "dynamic_temp": {
       "name": "Dynamic Temp-Aware",
-      "description": "Monochrome base; gauges shift White, Amber, then Red by C",
+      "description": "Default colors, color shifts with temps",
       "bg": "#000000",
       "card": "#090909",
       "card_alt": "#141414",
@@ -176,6 +176,7 @@
       "divider": "#1C1C1C",
       "tap_highlight": "rgba(255,255,255,0.22)",
       "dynamic_temp": true,
+      "temp_normal": "#FFFFFF",
       "temp_warm": "#FFB000",
       "temp_hot": "#FF3B4E",
       "temp_warm_c": 65,

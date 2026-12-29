@@ -1,6 +1,6 @@
 
 # ==========================================
-# PC DASHBOARD V2 - MONOCHROME
+# PcDashboard V2 - MONOCHROME
 # Huawei T1-701us | Android 4.4.2+
 # Windows 11 | USB ADB ONLY
 # ==========================================
@@ -13,6 +13,8 @@ $artworkMetaFile = Join-Path $folder "album_art.meta"
 $tempMetaFile = Join-Path $folder ("album_art.meta." + $PID + ".tmp")
 $themesFile = Join-Path $folder "themes.json"
 $settingsFile = Join-Path $folder "settings.json"
+$assetsDir = Join-Path $folder "assets"
+$baobaoPushed = $false
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $invCulture = [System.Globalization.CultureInfo]::InvariantCulture
 $pollIntervalMs = 5000
@@ -41,7 +43,7 @@ $spotifyStatus = "NO MUSIC"
 $createdNewMutex = $false
 $monitorMutex = New-Object System.Threading.Mutex($true, "Local\PCDashboardMonitor", [ref]$createdNewMutex)
 if (-not $createdNewMutex) {
-    Write-Host "PC Dashboard monitor is already running."
+    Write-Host "PcDashboard monitor is already running."
     exit 0
 }
 
@@ -50,8 +52,8 @@ if (-not $createdNewMutex) {
 # ------------------------------------------
 
 Write-Host "=================================="
-Write-Host "     PC DASHBOARD V2"
-Write-Host "        MONOCHROME"
+Write-Host "        PcDashboard V2"
+Write-Host "  System Monitoring Companion"
 Write-Host "=================================="
 
 if (!(Test-Path $adb)) {
@@ -417,8 +419,18 @@ $appSettings = @{
     refresh_seconds = 5
     temp_unit = "C"
     show_spotify = $true
+    baobao_enabled = $true
+    temp_warm_c = 65
+    temp_hot_c = 80
+    temp_normal_color = "#FFFFFF"
+    temp_warm_color = "#FFB000"
+    temp_hot_color = "#FF3B4E"
 }
 $lastSettingsTicks = -1L
+
+function Test-HexColor($value) {
+    return ([string]$value -match '^#[0-9A-Fa-f]{6}$')
+}
 
 function Update-SettingsIfChanged {
     try {
@@ -442,6 +454,25 @@ function Update-SettingsIfChanged {
         if ($null -ne $obj.show_spotify) {
             $script:appSettings.show_spotify = [bool]$obj.show_spotify
         }
+        if ($null -ne $obj.baobao_enabled) {
+            $script:appSettings.baobao_enabled = [bool]$obj.baobao_enabled
+        }
+        if ($null -ne $obj.temp_warm_c) {
+            $script:appSettings.temp_warm_c = [math]::Max(35, [math]::Min(90, [int]$obj.temp_warm_c))
+        }
+        if ($null -ne $obj.temp_hot_c) {
+            $minHot = [int]$script:appSettings.temp_warm_c + 5
+            $script:appSettings.temp_hot_c = [math]::Max($minHot, [math]::Min(105, [int]$obj.temp_hot_c))
+        }
+        if ($null -ne $obj.temp_normal_color -and (Test-HexColor $obj.temp_normal_color)) {
+            $script:appSettings.temp_normal_color = [string]$obj.temp_normal_color
+        }
+        if ($null -ne $obj.temp_warm_color -and (Test-HexColor $obj.temp_warm_color)) {
+            $script:appSettings.temp_warm_color = [string]$obj.temp_warm_color
+        }
+        if ($null -ne $obj.temp_hot_color -and (Test-HexColor $obj.temp_hot_color)) {
+            $script:appSettings.temp_hot_color = [string]$obj.temp_hot_color
+        }
     }
     catch {}
 }
@@ -459,9 +490,20 @@ function Get-ActiveTheme {
 
 function Get-TempArcColor($theme, [double]$tempC, [bool]$valid) {
     if (-not $valid -or -not [bool]$theme.dynamic_temp) { return [string]$theme.gauge }
-    if ($tempC -ge [double]$theme.temp_hot_c) { return [string]$theme.temp_hot }
-    if ($tempC -ge [double]$theme.temp_warm_c) { return [string]$theme.temp_warm }
-    return [string]$theme.gauge
+    if ($tempC -ge [double]$script:appSettings.temp_hot_c) { return [string]$script:appSettings.temp_hot_color }
+    if ($tempC -ge [double]$script:appSettings.temp_warm_c) { return [string]$script:appSettings.temp_warm_color }
+    return [string]$script:appSettings.temp_normal_color
+}
+
+function Get-BaobaoCell($theme, [double]$tempC, [bool]$valid) {
+    if (-not [bool]$theme.dynamic_temp -or -not [bool]$script:appSettings.baobao_enabled) { return "" }
+    $imgName = "baobao_fine.png"
+    if ($valid) {
+        if ($tempC -ge [double]$script:appSettings.temp_hot_c) { $imgName = "baobao_sad.png" }
+        elseif ($tempC -ge [double]$script:appSettings.temp_warm_c) { $imgName = "baobao_fine.png" }
+        else { $imgName = "baobao_happy.png" }
+    }
+    return "<td class=`"dog-cell`"><img class=`"dog-img`" src=`"$imgName`" alt=`"`"></td>"
 }
 
 Update-SettingsIfChanged
@@ -1075,6 +1117,8 @@ try {
 
         $cpuArcColor = Get-TempArcColor $theme $cpuTempNumber $cpuTempValid
         $gpuArcColor = Get-TempArcColor $theme $gpuTempNumber $gpuTempValid
+        $cpuDogCell = Get-BaobaoCell $theme $cpuTempNumber $cpuTempValid
+        $gpuDogCell = Get-BaobaoCell $theme $gpuTempNumber $gpuTempValid
         $baseGaugeColor = [string]$theme.gauge
         $trackColor = [string]$theme.track
 
@@ -1145,7 +1189,7 @@ try {
 <html><head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>PC Dashboard</title>
+<title>PcDashboard</title>
 <style>
 html,body,div,table,tr,td,span,img,a{-webkit-box-sizing:border-box;box-sizing:border-box}
 html,body{margin:0;padding:0;width:100%;height:100%;background:$tBg;color:$tText;font-family:Arial,sans-serif;overflow:hidden}
@@ -1161,6 +1205,8 @@ table.inner td{padding:0;border:0;border-radius:0;background:transparent;vertica
 .meta{font-size:11px;color:$tSub;text-align:right;white-space:nowrap}
 td.gauge-cell{width:92px;text-align:left}
 td.metric-cell{padding-left:6px;vertical-align:middle}
+td.dog-cell{width:84px;text-align:right;vertical-align:middle;padding-right:2px}
+.dog-img{display:block;width:76px;height:76px;margin-left:auto}
 .gauge-box{position:relative;width:82px;height:82px}
 .gauge-svg{display:block;width:82px;height:82px}
 .gauge-label{position:absolute;top:0;left:0;width:82px;height:82px;display:table}
@@ -1192,6 +1238,7 @@ a.control.play svg{fill:$tAccent;stroke:$tAccent}
 @media(min-width:1200px){
 .brand{font-size:24px}.meta{font-size:14px}
 td.gauge-cell{width:120px}
+td.dog-cell{width:110px}.dog-img{width:98px;height:98px}
 .gauge-box,.gauge-svg,.gauge-label,.gauge-text{width:106px;height:106px}
 .gauge-text{font-size:27px}.gauge-text.compact{font-size:22px}
 .heading{font-size:21px}.sub{font-size:15px}.value{font-size:27px}.small{font-size:16px}.net-row{font-size:17px}
@@ -1202,10 +1249,10 @@ td.footer,.footer-credit{font-size:14px}.gh-icon{width:16px;height:16px}
 }
 </style></head><body><div class="shell">
 <table class="dashboard">
-<tr style="height:7%"><td colspan="6" class="header"><table class="inner"><tr><td class="brand">PC DASHBOARD</td><td class="meta">USB CONNECTED &nbsp; | &nbsp; $date &nbsp; $time</td></tr></table></td></tr>
+<tr style="height:7%"><td colspan="6" class="header"><table class="inner"><tr><td class="brand">PcDashboard</td><td class="meta">USB CONNECTED &nbsp; | &nbsp; $date &nbsp; $time</td></tr></table></td></tr>
 <tr style="height:$row1H">
-<td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$cpuGraph</td><td class="metric-cell"><div class="heading">CPU</div><div class="sub">$processorNameHTML</div><div class="value">$cpuText% &nbsp; | &nbsp; $cpuTempDisplay</div><div class="small">Processor utilization</div></td></tr></table></td>
-<td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$gpuGraph</td><td class="metric-cell"><div class="heading">GPU</div><div class="sub">$gpuNameHTML</div><div class="value">$gpuText% &nbsp; | &nbsp; $gpuTempDisplay</div><div class="small">Graphics utilization</div></td></tr></table></td>
+<td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$cpuGraph</td><td class="metric-cell"><div class="heading">CPU</div><div class="sub">$processorNameHTML</div><div class="value">$cpuText% &nbsp; | &nbsp; $cpuTempDisplay</div><div class="small">Processor utilization</div></td>$cpuDogCell</tr></table></td>
+<td colspan="3" class="card"><table class="inner"><tr><td class="gauge-cell">$gpuGraph</td><td class="metric-cell"><div class="heading">GPU</div><div class="sub">$gpuNameHTML</div><div class="value">$gpuText% &nbsp; | &nbsp; $gpuTempDisplay</div><div class="small">Graphics utilization</div></td>$gpuDogCell</tr></table></td>
 </tr>
 <tr style="height:$row2H">
 <td colspan="2" class="card"><table class="inner"><tr><td class="gauge-cell">$ramGraph</td><td class="metric-cell"><div class="heading">RAM</div><div class="sub">Memory</div><div class="value">$ramText%</div><div class="small">$usedRamText / $totalRamText GB</div></td></tr></table></td>
@@ -1239,6 +1286,20 @@ $spotifyRowHTML
                     }
                 }
             }
+        }
+
+        # Push Baobao monochrome PNGs once when Dynamic Temp-Aware + Baobao are enabled.
+        if (-not $baobaoPushed -and [bool]$theme.dynamic_temp -and [bool]$appSettings.baobao_enabled) {
+            $allDogsOk = $true
+            foreach ($dogFile in @("baobao_happy.png", "baobao_fine.png", "baobao_sad.png")) {
+                $localDog = Join-Path $assetsDir $dogFile
+                if (Test-Path $localDog) {
+                    if (-not (Invoke-AdbQuiet "-s `"$device`" push `"$localDog`" `"/sdcard/PCDashboard/$dogFile`"" 8000)) {
+                        $allDogsOk = $false
+                    }
+                }
+            }
+            if ($allDogsOk) { $baobaoPushed = $true }
         }
 
         [System.IO.File]::WriteAllText($tempFile, $html, $utf8NoBom)
@@ -1294,5 +1355,5 @@ finally {
         try { $monitorMutex.ReleaseMutex() } catch {}
         try { $monitorMutex.Dispose() } catch {}
     }
-    Write-Host "PC Dashboard monitoring stopped."
+    Write-Host "PcDashboard monitoring stopped."
 }

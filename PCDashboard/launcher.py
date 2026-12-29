@@ -15,12 +15,14 @@ import xml.etree.ElementTree as ET
 from ctypes import wintypes
 from pathlib import Path
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import colorchooser, messagebox, ttk
 
 
-APP_NAME = "PC Dashboard"
-APP_VERSION = "2.1.0"
+APP_NAME = "PcDashboard"
+APP_SUBTITLE = "System Monitoring Companion"
+APP_VERSION = "2.2.0"
 REPO_URL = "https://github.com/Arbose25/PCDashboardv2.0.0"
+RELEASES_URL = REPO_URL + "/releases"
 TRAY_TOOLTIP = "PcDashboard \u2014 System Monitor"
 STARTUP_TASK_NAME = "PCDashboardAutoStart"
 REFRESH_EVENT_NAME = "Local\\PCDashboardRefresh"
@@ -36,7 +38,14 @@ DEFAULT_SETTINGS = {
     "temp_unit": "C",
     "show_spotify": True,
     "auto_start_monitoring": True,
+    "minimize_to_tray": False,
     "start_minimized_on_autostart": False,
+    "baobao_enabled": True,
+    "temp_warm_c": 65,
+    "temp_hot_c": 80,
+    "temp_normal_color": "#FFFFFF",
+    "temp_warm_color": "#FFB000",
+    "temp_hot_color": "#FF3B4E",
 }
 
 FALLBACK_THEMES = {
@@ -79,6 +88,65 @@ def is_installed_build() -> bool:
     return INSTALLED_MARKER.is_file()
 
 
+def _hex_to_rgb(hx: str) -> tuple[int, int, int]:
+    h = hx.lstrip("#")
+    if len(h) != 6:
+        return (128, 128, 128)
+    try:
+        return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    except ValueError:
+        return (128, 128, 128)
+
+
+def _blend_hex(c1: str, c2: str, t: float) -> str:
+    t = max(0.0, min(1.0, t))
+    r1, g1, b1 = _hex_to_rgb(c1)
+    r2, g2, b2 = _hex_to_rgb(c2)
+    r = int(r1 + (r2 - r1) * t)
+    g = int(g1 + (g2 - g1) * t)
+    b = int(b1 + (b2 - b1) * t)
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _is_light_hex(hx: str) -> bool:
+    r, g, b = _hex_to_rgb(hx)
+    return (0.299 * r + 0.587 * g + 0.114 * b) > 160
+
+
+def _round_rect_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list[float]:
+    r = max(1.0, min(r, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
+    return [
+        x1 + r, y1,
+        x2 - r, y1,
+        x2, y1,
+        x2, y1 + r,
+        x2, y2 - r,
+        x2, y2,
+        x2 - r, y2,
+        x1 + r, y2,
+        x1, y2,
+        x1, y2 - r,
+        x1, y1 + r,
+        x1, y1,
+    ]
+
+
+def _draw_rounded_rect(canvas: tk.Canvas, x1, y1, x2, y2, r, **kwargs):
+    pts = _round_rect_points(x1, y1, x2, y2, r)
+    return canvas.create_polygon(pts, smooth=True, splinesteps=16, **kwargs)
+
+
+def _is_valid_hex(val: str) -> bool:
+    s = str(val)
+    if len(s) != 7 or not s.startswith("#"):
+        return False
+    try:
+        int(s[1:], 16)
+        return True
+    except ValueError:
+        return False
+
+
 def load_themes() -> dict[str, dict]:
     try:
         data = json.loads(THEMES_FILE.read_text(encoding="utf-8"))
@@ -116,8 +184,26 @@ def load_settings(valid_themes: dict[str, dict]) -> dict:
     except (ValueError, TypeError):
         settings["refresh_seconds"] = 5
     settings["temp_unit"] = "F" if str(settings["temp_unit"]).upper() == "F" else "C"
-    for bkey in ("sync_themes", "show_spotify", "auto_start_monitoring", "start_minimized_on_autostart"):
+    for bkey in (
+        "sync_themes", "show_spotify", "auto_start_monitoring",
+        "minimize_to_tray", "start_minimized_on_autostart", "baobao_enabled",
+    ):
         settings[bkey] = bool(settings[bkey])
+    try:
+        settings["temp_warm_c"] = max(35, min(90, int(settings["temp_warm_c"])))
+    except (ValueError, TypeError):
+        settings["temp_warm_c"] = 65
+    try:
+        settings["temp_hot_c"] = max(settings["temp_warm_c"] + 5, min(105, int(settings["temp_hot_c"])))
+    except (ValueError, TypeError):
+        settings["temp_hot_c"] = max(settings["temp_warm_c"] + 5, 80)
+    for ckey, default in (
+        ("temp_normal_color", "#FFFFFF"),
+        ("temp_warm_color", "#FFB000"),
+        ("temp_hot_color", "#FF3B4E"),
+    ):
+        if not _is_valid_hex(settings.get(ckey, "")):
+            settings[ckey] = default
     return settings
 
 
@@ -133,12 +219,11 @@ def signal_monitor_refresh() -> None:
         return
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        EVENT_MODIFY_STATE = 0x0002
         kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
         kernel32.OpenEventW.restype = wintypes.HANDLE
         kernel32.SetEvent.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        handle = kernel32.OpenEventW(EVENT_MODIFY_STATE, False, REFRESH_EVENT_NAME)
+        handle = kernel32.OpenEventW(0x0002, False, REFRESH_EVENT_NAME)
         if handle:
             kernel32.SetEvent(handle)
             kernel32.CloseHandle(handle)
@@ -146,9 +231,10 @@ def signal_monitor_refresh() -> None:
         pass
 
 
-def run_capture(args: list[str], timeout: int = 8) -> subprocess.CompletedProcess:
+def run_capture(args: list[str], timeout: int = 8, cwd: str | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         args,
+        cwd=cwd or os.environ.get("TEMP") or None,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -156,6 +242,28 @@ def run_capture(args: list[str], timeout: int = 8) -> subprocess.CompletedProces
         timeout=timeout,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+
+
+def kill_processes_in_root() -> None:
+    """Terminate any lingering helper executables (adb, LHM, monitor PS) started from ROOT."""
+    if os.name != "nt":
+        return
+    root_norm = str(ROOT.resolve()).lower().rstrip("\\")
+    escaped_root = root_norm.replace("'", "''")
+    ps_cmd = (
+        f"$r = '{escaped_root}'; "
+        "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | "
+        "Where-Object { "
+        "  $_.ProcessId -ne $PID -and $_.Name -in @('adb.exe','LibreHardwareMonitor.exe','powershell.exe') -and ("
+        "    ($_.ExecutablePath -and $_.ExecutablePath.ToLower().StartsWith($r)) -or "
+        "    ($_.Name -eq 'powershell.exe' -and $_.CommandLine -and $_.CommandLine.ToLower().Contains('monitor-v6.ps1'))"
+        "  ) "
+        "} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+    )
+    try:
+        run_capture(["powershell.exe", "-NoLogo", "-NoProfile", "-Command", ps_cmd], timeout=6)
+    except Exception:
+        pass
 
 
 def get_startup_task_enabled() -> bool:
@@ -170,7 +278,7 @@ def get_startup_task_enabled() -> bool:
 
 def set_startup_task_enabled(enable: bool) -> tuple[bool, str]:
     if os.name != "nt" or not is_installed_build():
-        return False, "Windows startup is available in the installed version only."
+        return False, "Windows startup is available in the installed version only (Portable build not supported)."
     exe_path = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else (ROOT / "PCDashboard.exe")
     if enable:
         tr = f'"{exe_path}" --autostart'
@@ -180,7 +288,7 @@ def set_startup_task_enabled(enable: bool) -> tuple[bool, str]:
         )
         if res.returncode != 0:
             return False, (res.stderr or res.stdout or "Failed to create startup task.").strip()
-        return True, "PC Dashboard will start automatically when Windows starts."
+        return True, "PcDashboard will start automatically when Windows starts."
     res = run_capture(["schtasks", "/Delete", "/TN", STARTUP_TASK_NAME, "/F"], timeout=10)
     if res.returncode != 0 and "cannot find" not in (res.stderr + res.stdout).lower():
         return False, (res.stderr or res.stdout or "Failed to remove startup task.").strip()
@@ -222,6 +330,299 @@ def configure_lhm(exe: Path) -> None:
     set_setting("startMinMenuItem", "true")
     set_setting("minTrayMenuItem", "true")
     tree.write(config, encoding="utf-8", xml_declaration=True)
+
+
+# ==============================================================================
+# CUSTOM ROUNDED, SOFT-SHADOWED, ANIMATED WIDGETS
+# ==============================================================================
+
+class RoundedCard(tk.Canvas):
+    """Rounded container card with subtle soft drop shadow."""
+
+    def __init__(self, parent, bg_parent: str, fill: str, border: str, radius: int = 12, pad: int = 12, **kwargs):
+        self._bg_parent = bg_parent
+        self._fill = fill
+        self._border = border
+        self._radius = radius
+        self._pad = pad
+        self._shadow = _blend_hex(bg_parent, "#FFFFFF" if _is_light_hex(bg_parent) else "#000000", 0.08 if not _is_light_hex(bg_parent) else 0.10)
+        if _is_light_hex(bg_parent):
+            self._shadow = _blend_hex(bg_parent, "#000000", 0.11)
+        else:
+            self._shadow = _blend_hex(bg_parent, "#000000", 0.65)
+        super().__init__(parent, bg=bg_parent, highlightthickness=0, bd=0, **kwargs)
+        self.inner = tk.Frame(self, bg=fill)
+        self._win_id = self.create_window(pad, pad, anchor="nw", window=self.inner)
+        self.inner.bind("<Configure>", self._sync_height)
+        self.bind("<Configure>", self._redraw)
+
+    def _sync_height(self, _e=None) -> None:
+        req_h = self.inner.winfo_reqheight() + self._pad * 2 + 4
+        if abs(int(self.winfo_height()) - req_h) > 1 or int(self["height"]) != req_h:
+            self.configure(height=req_h)
+
+    def _redraw(self, _e=None) -> None:
+        w = max(40, self.winfo_width())
+        h = max(30, self.winfo_height())
+        self.delete("bg")
+        # Soft layered shadow
+        _draw_rounded_rect(self, 2, 4, w - 2, h - 1, self._radius, fill=self._shadow, outline="", tags="bg")
+        # Main card body
+        _draw_rounded_rect(self, 1, 1, w - 3, h - 4, self._radius, fill=self._fill, outline=self._border, width=1, tags="bg")
+        self.itemconfigure(self._win_id, width=max(10, w - 4 - self._pad * 2))
+        self.coords(self._win_id, 1 + self._pad, 1 + self._pad)
+        self.tag_lower("bg")
+
+
+class RoundedButton(tk.Canvas):
+    """Smooth rounded button with soft shadow and hover/press color animation."""
+
+    def __init__(
+        self,
+        parent,
+        text: str,
+        command,
+        bg_parent: str,
+        fill: str,
+        hover_fill: str,
+        fg: str,
+        border: str = "",
+        radius: int = 10,
+        height: int = 36,
+        width: int | None = None,
+        font=("Segoe UI", 9, "bold"),
+        state: str = "normal",
+        align: str = "center",
+    ):
+        self._text = text
+        self._command = command
+        self._bg_parent = bg_parent
+        self._base_fill = fill
+        self._hover_fill = hover_fill
+        self._fg = fg
+        self._border = border
+        self._radius = radius
+        self._btn_h = height
+        self._font = font
+        self._state = state
+        self._align = align
+        self._hover_t = 0.0
+        self._anim_job = None
+        self._pressed = False
+        self._shadow = _blend_hex(bg_parent, "#000000", 0.14 if _is_light_hex(bg_parent) else 0.70)
+
+        init_w = width if width else max(76, len(text) * 8 + 30)
+        super().__init__(
+            parent, width=init_w, height=height + 3,
+            bg=bg_parent, highlightthickness=0, bd=0,
+            cursor="hand2" if state == "normal" else "arrow",
+        )
+        self.bind("<Configure>", self._draw)
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+
+    def set_state(self, state: str) -> None:
+        self._state = state
+        self.configure(cursor="hand2" if state == "normal" else "arrow")
+        if state != "normal":
+            self._hover_t = 0.0
+            self._pressed = False
+        self._draw()
+
+    def set_text(self, text: str) -> None:
+        self._text = text
+        self._draw()
+
+    def _animate_to(self, target: float) -> None:
+        if self._anim_job is not None:
+            try:
+                self.after_cancel(self._anim_job)
+            except Exception:
+                pass
+            self._anim_job = None
+
+        def step():
+            diff = target - self._hover_t
+            if abs(diff) < 0.08:
+                self._hover_t = target
+                self._draw()
+                self._anim_job = None
+                return
+            self._hover_t += diff * 0.35
+            self._draw()
+            self._anim_job = self.after(16, step)
+
+        step()
+
+    def _on_enter(self, _e) -> None:
+        if self._state == "normal":
+            self._animate_to(1.0)
+
+    def _on_leave(self, _e) -> None:
+        self._pressed = False
+        self._animate_to(0.0)
+
+    def _on_press(self, _e) -> None:
+        if self._state == "normal":
+            self._pressed = True
+            self._draw()
+
+    def _on_release(self, event) -> None:
+        was_pressed = self._pressed
+        self._pressed = False
+        self._draw()
+        if was_pressed and self._state == "normal":
+            if 0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height():
+                if self._command:
+                    self._command()
+
+    def _draw(self, _e=None) -> None:
+        w = max(24, self.winfo_width())
+        h = max(24, self.winfo_height())
+        self.delete("all")
+        dy = 1 if self._pressed else 0
+        if self._state == "disabled":
+            fill = _blend_hex(self._bg_parent, self._base_fill, 0.35)
+            fg = _blend_hex(self._bg_parent, self._fg, 0.45)
+            outline = self._border
+        else:
+            fill = _blend_hex(self._base_fill, self._hover_fill, self._hover_t)
+            fg = self._fg
+            outline = self._border
+
+        # Soft shadow beneath button
+        if not self._pressed and self._state == "normal":
+            _draw_rounded_rect(self, 2, 3, w - 2, h - 1, self._radius, fill=self._shadow, outline="")
+        # Button face
+        _draw_rounded_rect(self, 1, 1 + dy, w - 2, h - 3 + dy, self._radius, fill=fill, outline=outline, width=1 if outline else 0)
+        if self._align == "w":
+            self.create_text(14, (h - 2) / 2 + dy, text=self._text, fill=fg, font=self._font, anchor="w")
+        else:
+            self.create_text(w / 2, (h - 2) / 2 + dy, text=self._text, fill=fg, font=self._font, anchor="center")
+
+
+class ToggleSwitch(tk.Canvas):
+    """Animated pill slider toggle switch replacing sharp checkboxes."""
+
+    def __init__(
+        self,
+        parent,
+        initial: bool,
+        command,
+        bg_parent: str,
+        off_color: str,
+        on_color: str,
+        knob_off: str = "#B0B0B0",
+        knob_on: str = "#000000",
+        state: str = "normal",
+    ):
+        self._value = bool(initial)
+        self._pos = 1.0 if self._value else 0.0
+        self._command = command
+        self._bg_parent = bg_parent
+        self._off_color = off_color
+        self._on_color = on_color
+        self._knob_off = knob_off
+        self._knob_on = knob_on
+        self._state = state
+        self._anim_job = None
+
+        super().__init__(
+            parent, width=44, height=24, bg=bg_parent,
+            highlightthickness=0, bd=0,
+            cursor="hand2" if state == "normal" else "arrow",
+        )
+        self.bind("<Button-1>", self._toggle)
+        self._draw()
+
+    def get(self) -> bool:
+        return self._value
+
+    def set(self, value: bool, animate: bool = True) -> None:
+        self._value = bool(value)
+        if animate:
+            self._animate()
+        else:
+            self._pos = 1.0 if self._value else 0.0
+            self._draw()
+
+    def _toggle(self, _e=None) -> None:
+        if self._state != "normal":
+            return
+        self._value = not self._value
+        self._animate()
+        if self._command:
+            self._command(self._value)
+
+    def _animate(self) -> None:
+        if self._anim_job is not None:
+            try:
+                self.after_cancel(self._anim_job)
+            except Exception:
+                pass
+            self._anim_job = None
+        target = 1.0 if self._value else 0.0
+
+        def step():
+            diff = target - self._pos
+            if abs(diff) < 0.06:
+                self._pos = target
+                self._draw()
+                self._anim_job = None
+                return
+            self._pos += diff * 0.34
+            self._draw()
+            self._anim_job = self.after(15, step)
+
+        step()
+
+    def _draw(self) -> None:
+        self.delete("all")
+        track_col = _blend_hex(self._off_color, self._on_color, self._pos)
+        knob_col = _blend_hex(self._knob_off, self._knob_on, self._pos)
+        if self._state != "normal":
+            track_col = _blend_hex(self._bg_parent, self._off_color, 0.5)
+            knob_col = _blend_hex(self._bg_parent, "#888888", 0.5)
+        # Pill track
+        self.create_oval(2, 2, 22, 22, fill=track_col, outline="")
+        self.create_oval(22, 2, 42, 22, fill=track_col, outline="")
+        self.create_rectangle(12, 2, 32, 22, fill=track_col, outline="")
+        # Sliding thumb knob
+        kx = 4 + self._pos * 20
+        self.create_oval(kx, 4, kx + 16, 20, fill=knob_col, outline="")
+
+
+class ThemeSwatch(tk.Canvas):
+    """Polished mini-dashboard preview icon for each theme card."""
+
+    def __init__(self, parent, bg_parent: str, info: dict):
+        super().__init__(parent, width=56, height=40, bg=bg_parent, highlightthickness=0, bd=0)
+        bg = info["bg"]
+        card = info["card"]
+        border = info["border"]
+        gauge = info["gauge"]
+        track = info["track"]
+        text_col = info["text"]
+        sub_col = info["sub"]
+
+        # Mini screen frame
+        _draw_rounded_rect(self, 1, 1, 55, 39, 8, fill=bg, outline=border, width=1)
+        # Mini card inside screen
+        _draw_rounded_rect(self, 5, 6, 51, 34, 5, fill=card, outline=border, width=1)
+        # Mini circular gauge ring + arc
+        self.create_oval(9, 10, 29, 30, outline=track, width=3)
+        if info.get("dynamic_temp"):
+            self.create_arc(9, 10, 29, 30, start=90, extent=-100, style="arc", outline="#FFFFFF", width=3)
+            self.create_arc(9, 10, 29, 30, start=-10, extent=-90, style="arc", outline="#FFB000", width=3)
+            self.create_arc(9, 10, 29, 30, start=-100, extent=-70, style="arc", outline="#FF3B4E", width=3)
+        else:
+            self.create_arc(9, 10, 29, 30, start=90, extent=-240, style="arc", outline=gauge, width=3)
+        # Mini text bars beside gauge
+        self.create_line(34, 15, 47, 15, fill=text_col, width=2, capstyle="round")
+        self.create_line(34, 21, 44, 21, fill=gauge, width=2, capstyle="round")
+        self.create_line(34, 26, 46, 26, fill=sub_col, width=1, capstyle="round")
 
 
 class WindowsTrayIcon:
@@ -295,7 +696,6 @@ class WindowsTrayIcon:
         self._hwnd = None
 
     def _create_monochrome_icon(self):
-        """Build a crisp 16x16 white-on-black gauge/dashboard HICON in memory."""
         user32 = ctypes.windll.user32
         gdi32 = ctypes.windll.gdi32
         size = 16
@@ -373,8 +773,6 @@ class WindowsTrayIcon:
 
         info = ICONINFO()
         info.fIcon = True
-        info.xHotspot = 0
-        info.yHotspot = 0
         info.hbmMask = hbm_mask
         info.hbmColor = hbm_color
 
@@ -455,7 +853,7 @@ class WindowsTrayIcon:
             if not menu:
                 return
             try:
-                user32.AppendMenuW(menu, self.MF_STRING, self.CMD_SHOW, "Open PC Dashboard")
+                user32.AppendMenuW(menu, self.MF_STRING, self.CMD_SHOW, "Open PcDashboard")
                 user32.AppendMenuW(menu, self.MF_STRING, self.CMD_OPEN_ANDROID, "Open Android Dashboard")
                 user32.AppendMenuW(menu, self.MF_SEPARATOR, 0, None)
                 toggle_text = "Stop Monitoring" if self.is_running_fn() else "Start Monitoring"
@@ -549,12 +947,18 @@ class WindowsTrayIcon:
         user32.UnregisterClassW(self._class_name, self._hinstance)
 
 
+# ==============================================================================
+# MAIN APPLICATION
+# ==============================================================================
+
 class DashboardApp:
+    SIDEBAR_TARGET_W = 192
+
     def __init__(self, root: tk.Tk, autostart_launch: bool = False):
         self.root = root
-        self.root.title("PC Dashboard")
-        self.root.geometry("680x530")
-        self.root.minsize(620, 490)
+        self.root.title(APP_NAME)
+        self.root.geometry("760x580")
+        self.root.minsize(680, 520)
         self.events: queue.Queue[tuple[str, str]] = queue.Queue()
 
         self.themes = load_themes()
@@ -579,11 +983,12 @@ class DashboardApp:
         self._auto_start_pending = self.settings["auto_start_monitoring"]
         self._hidden_to_tray = False
         self._exiting = False
-        self._drawer_open = False
+        self._sidebar_open = False
+        self._sidebar_w = 0
+        self._sidebar_anim_job = None
         self._current_page = "dashboard"
         self._pill_active = False
 
-        # Dynamic status tracking (persists across theme rebuilds)
         self.status_vars = {
             "lhm": tk.StringVar(value="Not started"),
             "adb": tk.StringVar(value="Checking..."),
@@ -603,12 +1008,6 @@ class DashboardApp:
         self.devices_list: list[str] = []
         self.selected_device = ""
 
-        # Tkinter control vars for settings/themes
-        self.sync_themes_var = tk.BooleanVar(value=self.settings["sync_themes"])
-        self.auto_monitor_var = tk.BooleanVar(value=self.settings["auto_start_monitoring"])
-        self.min_on_autostart_var = tk.BooleanVar(value=self.settings["start_minimized_on_autostart"])
-        self.show_spotify_var = tk.BooleanVar(value=self.settings["show_spotify"])
-        self.startup_var = tk.BooleanVar(value=self.startup_enabled)
         self.interval_var = tk.StringVar(value=f'{self.settings["refresh_seconds"]}s')
         self.temp_unit_var = tk.StringVar(value="\u00b0F" if self.settings["temp_unit"] == "F" else "\u00b0C")
 
@@ -619,7 +1018,6 @@ class DashboardApp:
         )
         self._tray_available = self.tray.start()
 
-        # Persist initial settings so monitor-v6.ps1 always has a consistent file if needed.
         if not SETTINGS_FILE.is_file():
             try:
                 save_settings(self.settings)
@@ -641,7 +1039,6 @@ class DashboardApp:
         return self.themes.get(key, self.themes.get("monochrome", FALLBACK_THEMES["monochrome"]))
 
     def _render_shell(self) -> None:
-        """Build (or rebuild on theme switch) the full themed UI while preserving state."""
         t = self._pc_theme()
         for child in self.root.winfo_children():
             child.destroy()
@@ -669,48 +1066,55 @@ class DashboardApp:
             selectforeground=[("readonly", t["text"])],
         )
 
-        # Top header bar with burger menu button
-        header = tk.Frame(self.root, bg=t["bg"])
-        header.pack(fill="x", padx=20, pady=(16, 10))
+        # Horizontal split: animated left sidebar section + right main workspace
+        self.shell_frame = tk.Frame(self.root, bg=t["bg"])
+        self.shell_frame.pack(fill="both", expand=True)
 
-        self.menu_btn = tk.Button(
-            header, text="\u2630", command=self._toggle_drawer,
-            bg=t["card_alt"], fg=t["text"], activebackground=t["ctrl_active_bg"],
-            activeforeground=t["accent"], relief="flat", bd=0,
-            highlightbackground=t["border"], highlightthickness=1,
-            font=("Segoe UI", 13, "bold"), width=3, pady=2, cursor="hand2",
+        self.sidebar_container = tk.Frame(
+            self.shell_frame, bg=t["card"], width=self._sidebar_w,
+            highlightbackground=t["border"], highlightthickness=1 if self._sidebar_w > 4 else 0,
         )
-        self.menu_btn.pack(side="left", padx=(0, 12))
+        self.sidebar_container.pack(side="left", fill="y")
+        self.sidebar_container.pack_propagate(False)
+        self._build_sidebar_contents(t)
+
+        self.main_area = tk.Frame(self.shell_frame, bg=t["bg"])
+        self.main_area.pack(side="left", fill="both", expand=True)
+
+        # Header
+        header = tk.Frame(self.main_area, bg=t["bg"])
+        header.pack(fill="x", padx=20, pady=(14, 10))
+
+        menu_btn = RoundedButton(
+            header, text="\u2630", command=self._toggle_sidebar,
+            bg_parent=t["bg"], fill=t["card_alt"], hover_fill=t["ctrl_active_bg"],
+            fg=t["text"], border=t["border"], radius=10, width=42, height=36,
+            font=("Segoe UI", 12, "bold"),
+        )
+        menu_btn.pack(side="left", padx=(0, 12))
 
         title_block = tk.Frame(header, bg=t["bg"])
         title_block.pack(side="left")
         tk.Label(
-            title_block, text="PC DASHBOARD", bg=t["bg"], fg=t["text"],
+            title_block, text=APP_NAME, bg=t["bg"], fg=t["text"],
             font=("Segoe UI", 17, "bold"),
         ).pack(anchor="w")
         tk.Label(
-            title_block, text="USB-ONLY PC + ANDROID MONITOR", bg=t["bg"],
+            title_block, text=APP_SUBTITLE, bg=t["bg"],
             fg=t["sub"], font=("Segoe UI", 8, "bold"),
         ).pack(anchor="w")
 
-        self.state_pill = tk.Label(
-            header, text=self.pill_text,
-            bg=t["accent"] if self._pill_active else t["card_alt"],
-            fg=t["accent_text"] if self._pill_active else t["sub"],
-            font=("Segoe UI", 8, "bold"), padx=12, pady=5,
-            highlightbackground=t["border"], highlightthickness=1,
-        )
-        self.state_pill.pack(side="right", pady=4)
+        self.pill_canvas = tk.Canvas(header, width=90, height=28, bg=t["bg"], highlightthickness=0, bd=0)
+        self.pill_canvas.pack(side="right", pady=6)
+        self._draw_pill()
 
-        tk.Frame(self.root, bg=t["divider"], height=1).pack(fill="x", padx=20, pady=(0, 10))
+        tk.Frame(self.main_area, bg=t["divider"], height=1).pack(fill="x", padx=20, pady=(0, 10))
 
-        # Main content container
-        self.body_frame = tk.Frame(self.root, bg=t["bg"])
+        self.body_frame = tk.Frame(self.main_area, bg=t["bg"])
         self.body_frame.pack(fill="both", expand=True, padx=20, pady=(0, 4))
 
-        # Footer credit
         tk.Label(
-            self.root, text="Developed by Auritra Bose  \u00b7  GitHub: Arbose25",
+            self.main_area, text="Developed by Auritra Bose  \u00b7  GitHub: Arbose25",
             bg=t["bg"], fg=t["muted"], font=("Segoe UI", 8),
         ).pack(side="bottom", pady=(0, 10))
 
@@ -718,18 +1122,22 @@ class DashboardApp:
         self.device_combo = None
         self.start_button = None
         self.stop_button = None
+        self._show_page(self._current_page)
 
-        self._show_page(self._current_page, close_drawer=False)
+    def _build_sidebar_contents(self, t: dict) -> None:
+        for c in self.sidebar_container.winfo_children():
+            c.destroy()
+        inner = tk.Frame(self.sidebar_container, bg=t["card"], width=self.SIDEBAR_TARGET_W)
+        inner.pack(fill="both", expand=True, padx=10, pady=16)
 
-        # Slide-out left burger menu drawer (placed above body when open)
-        self.drawer = tk.Frame(
-            self.root, bg=t["card"],
-            highlightbackground=t["border"], highlightthickness=1,
-        )
         tk.Label(
-            self.drawer, text="MENU", bg=t["card"], fg=t["muted"],
-            font=("Segoe UI", 8, "bold"), anchor="w",
-        ).pack(fill="x", padx=16, pady=(14, 8))
+            inner, text=APP_NAME, bg=t["card"], fg=t["text"],
+            font=("Segoe UI", 13, "bold"), anchor="w",
+        ).pack(fill="x", padx=8, pady=(0, 2))
+        tk.Label(
+            inner, text="NAVIGATION", bg=t["card"], fg=t["muted"],
+            font=("Segoe UI", 7, "bold"), anchor="w",
+        ).pack(fill="x", padx=8, pady=(0, 14))
 
         nav_items = [
             ("dashboard", "Dashboard"),
@@ -739,40 +1147,74 @@ class DashboardApp:
         ]
         for page_id, label in nav_items:
             active = page_id == self._current_page
-            btn = tk.Button(
-                self.drawer, text=label,
-                command=lambda p=page_id: self._show_page(p, close_drawer=True),
-                bg=t["ctrl_active_bg"] if active else t["card"],
-                fg=t["accent"] if active else t["text"],
-                activebackground=t["ctrl_active_bg"], activeforeground=t["accent"],
-                relief="flat", bd=0, anchor="w",
-                font=("Segoe UI", 10, "bold" if active else "normal"),
-                padx=16, pady=9, cursor="hand2",
+            btn = RoundedButton(
+                inner, text=label,
+                command=lambda p=page_id: self._show_page(p, close_sidebar=True),
+                bg_parent=t["card"],
+                fill=t["accent"] if active else t["card_alt"],
+                hover_fill=t["accent"] if active else t["ctrl_active_bg"],
+                fg=t["accent_text"] if active else t["text"],
+                border="" if active else t["border"],
+                radius=10, width=168, height=36,
+                font=("Segoe UI", 9, "bold" if active else "normal"),
+                align="w",
             )
-            btn.pack(fill="x", padx=6, pady=2)
+            btn.pack(fill="x", pady=3)
 
-        if self._drawer_open:
-            self.drawer.place(x=20, y=66, width=185, height=225)
-            self.drawer.lift()
+        tk.Frame(inner, bg=t["divider"], height=1).pack(fill="x", pady=12)
 
-    def _toggle_drawer(self) -> None:
-        self._drawer_open = not self._drawer_open
-        if self._drawer_open:
-            self.drawer.place(x=20, y=66, width=185, height=225)
-            self.drawer.lift()
-        else:
-            self.drawer.place_forget()
+        upd_btn = RoundedButton(
+            inner, text="Check for Updates",
+            command=lambda: webbrowser.open(RELEASES_URL),
+            bg_parent=t["card"],
+            fill=t["card_alt"], hover_fill=t["ctrl_active_bg"],
+            fg=t["sub"], border=t["border"],
+            radius=10, width=168, height=34,
+            font=("Segoe UI", 9), align="w",
+        )
+        upd_btn.pack(fill="x", pady=2)
 
-    def _show_page(self, page_id: str, close_drawer: bool = True) -> None:
+    def _toggle_sidebar(self) -> None:
+        self._sidebar_open = not self._sidebar_open
+        self._animate_sidebar(self.SIDEBAR_TARGET_W if self._sidebar_open else 0)
+
+    def _animate_sidebar(self, target: int) -> None:
+        if self._sidebar_anim_job is not None:
+            try:
+                self.root.after_cancel(self._sidebar_anim_job)
+            except Exception:
+                pass
+            self._sidebar_anim_job = None
+
+        def step():
+            diff = target - self._sidebar_w
+            if abs(diff) <= 3:
+                self._sidebar_w = target
+                self.sidebar_container.configure(
+                    width=self._sidebar_w,
+                    highlightthickness=1 if self._sidebar_w > 2 else 0,
+                )
+                self._sidebar_anim_job = None
+                return
+            self._sidebar_w += int(diff * 0.34) or (1 if diff > 0 else -1)
+            self.sidebar_container.configure(
+                width=max(0, self._sidebar_w),
+                highlightthickness=1 if self._sidebar_w > 2 else 0,
+            )
+            self._sidebar_anim_job = self.root.after(14, step)
+
+        step()
+
+    def _show_page(self, page_id: str, close_sidebar: bool = False) -> None:
         self._current_page = page_id
-        if close_drawer:
-            self._drawer_open = False
-            if hasattr(self, "drawer"):
-                self.drawer.place_forget()
+        t = self._pc_theme()
+        self._build_sidebar_contents(t)
+        if close_sidebar and self._sidebar_open:
+            self._sidebar_open = False
+            self._animate_sidebar(0)
         for child in self.body_frame.winfo_children():
             child.destroy()
 
-        t = self._pc_theme()
         if page_id == "dashboard":
             self._build_dashboard_page(t)
         elif page_id == "themes":
@@ -782,13 +1224,25 @@ class DashboardApp:
         elif page_id == "about":
             self._build_about_page(t)
 
+    def _draw_pill(self) -> None:
+        if not hasattr(self, "pill_canvas") or not self.pill_canvas.winfo_exists():
+            return
+        t = self._pc_theme()
+        c = self.pill_canvas
+        c.delete("all")
+        fill = t["accent"] if self._pill_active else t["card_alt"]
+        fg = t["accent_text"] if self._pill_active else t["sub"]
+        _draw_rounded_rect(c, 1, 1, 89, 27, 13, fill=fill, outline=t["border"] if not self._pill_active else "", width=1)
+        c.create_text(45, 14, text=self.pill_text, fill=fg, font=("Segoe UI", 8, "bold"))
+
+    # ------------------------------------------------------------------
+    # PAGES
+    # ------------------------------------------------------------------
+
     def _build_dashboard_page(self, t: dict) -> None:
-        # Status card
-        panel = tk.Frame(
-            self.body_frame, bg=t["card"],
-            highlightbackground=t["border"], highlightthickness=1,
-        )
-        panel.pack(fill="x", pady=(4, 14))
+        card = RoundedCard(self.body_frame, t["bg"], t["card"], t["border"], radius=14, pad=14)
+        card.pack(fill="x", pady=(2, 12))
+        panel = card.inner
 
         rows = [
             ("HARDWARE MONITOR", "lhm"),
@@ -799,11 +1253,11 @@ class DashboardApp:
         self.status_dots = {}
         for idx, (label, key) in enumerate(rows):
             if idx > 0:
-                tk.Frame(panel, bg=t["divider"], height=1).pack(fill="x", padx=16)
+                tk.Frame(panel, bg=t["divider"], height=1).pack(fill="x", pady=2)
             row = tk.Frame(panel, bg=t["card"])
-            row.pack(fill="x", padx=16, pady=10)
+            row.pack(fill="x", pady=7)
             dot = tk.Label(row, text="\u25cf", bg=t["card"], font=("Segoe UI", 9))
-            dot.pack(side="left", padx=(0, 10))
+            dot.pack(side="left", padx=(2, 10))
             self.status_dots[key] = dot
             self._apply_dot_color(key, self.dot_states.get(key, "idle"), t)
             tk.Label(
@@ -815,20 +1269,16 @@ class DashboardApp:
                 font=("Segoe UI", 10), anchor="w",
             ).pack(side="left", fill="x", expand=True)
 
-        # Device selector card
-        device_card = tk.Frame(
-            self.body_frame, bg=t["card"],
-            highlightbackground=t["border"], highlightthickness=1,
-        )
-        device_card.pack(fill="x", pady=(0, 16))
-        device_row = tk.Frame(device_card, bg=t["card"])
-        device_row.pack(fill="x", padx=16, pady=11)
+        # Device selector rounded card
+        dev_card = RoundedCard(self.body_frame, t["bg"], t["card"], t["border"], radius=14, pad=12)
+        dev_card.pack(fill="x", pady=(0, 14))
+        dev_row = dev_card.inner
         tk.Label(
-            device_row, text="ANDROID DEVICE", bg=t["card"], fg=t["sub"],
+            dev_row, text="ANDROID DEVICE", bg=t["card"], fg=t["sub"],
             font=("Segoe UI", 9, "bold"),
-        ).pack(side="left")
+        ).pack(side="left", padx=(2, 0))
         self.device_combo = ttk.Combobox(
-            device_row, state="readonly", style="PC.TCombobox",
+            dev_row, state="readonly", style="PC.TCombobox",
             font=("Segoe UI", 9), values=self.devices_list,
         )
         if self.selected_device and self.selected_device in self.devices_list:
@@ -837,102 +1287,98 @@ class DashboardApp:
             self.device_combo.set(self.devices_list[0])
         self.device_combo.bind("<<ComboboxSelected>>", self._on_device_selected)
         self.device_combo.pack(side="left", fill="x", expand=True, padx=14)
-        tk.Button(
-            device_row, text="Refresh", command=self.refresh_devices,
-            bg=t["ctrl_bg"], fg=t["text"], activebackground=t["ctrl_active_bg"],
-            activeforeground=t["accent"], relief="flat", bd=0,
-            highlightbackground=t["border"], highlightthickness=1,
-            font=("Segoe UI", 9), padx=14, pady=5, cursor="hand2",
+        RoundedButton(
+            dev_row, text="Refresh", command=self.refresh_devices,
+            bg_parent=t["card"], fill=t["ctrl_bg"], hover_fill=t["ctrl_active_bg"],
+            fg=t["text"], border=t["border"], radius=9, width=88, height=32,
+            font=("Segoe UI", 9),
         ).pack(side="right")
 
-        # Primary Start/Stop buttons
-        buttons = tk.Frame(self.body_frame, bg=t["bg"])
-        buttons.pack(fill="x", pady=(0, 12))
-        self.start_button = tk.Button(
-            buttons, text="START ALL", command=self.start_all,
-            bg=t["accent"], fg=t["accent_text"],
-            activebackground=t["gauge"], activeforeground=t["accent_text"],
-            disabledforeground=t["muted"],
-            relief="flat", bd=0, font=("Segoe UI", 10, "bold"),
-            padx=24, pady=11, cursor="hand2",
+        # Start / Stop buttons
+        btn_row = tk.Frame(self.body_frame, bg=t["bg"])
+        btn_row.pack(fill="x", pady=(0, 12))
+        btn_row.columnconfigure(0, weight=1)
+        btn_row.columnconfigure(1, weight=1)
+
+        self.start_button = RoundedButton(
+            btn_row, text="START ALL", command=self.start_all,
+            bg_parent=t["bg"], fill=t["accent"], hover_fill=_blend_hex(t["accent"], t["bg"], 0.16),
+            fg=t["accent_text"], radius=12, height=44,
+            font=("Segoe UI", 10, "bold"),
             state="disabled" if (self.running or self.starting) else "normal",
         )
-        self.start_button.pack(side="left", expand=True, fill="x", padx=(0, 6))
+        self.start_button.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
-        self.stop_button = tk.Button(
-            buttons, text="STOP", command=self.stop_all,
-            bg=t["ctrl_bg"], fg=t["text"],
-            activebackground=t["ctrl_active_bg"], activeforeground=t["accent"],
-            disabledforeground=t["muted"],
-            highlightbackground=t["border"], highlightthickness=1,
-            relief="flat", bd=0, font=("Segoe UI", 10, "bold"),
-            padx=24, pady=11, cursor="hand2",
+        self.stop_button = RoundedButton(
+            btn_row, text="STOP", command=self.stop_all,
+            bg_parent=t["bg"], fill=t["ctrl_bg"], hover_fill=t["ctrl_active_bg"],
+            fg=t["text"], border=t["border"], radius=12, height=44,
+            font=("Segoe UI", 10, "bold"),
             state="normal" if self.running else "disabled",
         )
-        self.stop_button.pack(side="left", expand=True, fill="x", padx=(6, 0))
+        self.stop_button.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
-        # Utility row (NO Hide to Tray button — minimize handles it automatically)
-        bottom = tk.Frame(self.body_frame, bg=t["bg"])
-        bottom.pack(fill="x", pady=(0, 12))
-        tk.Button(
-            bottom, text="Open Android Dashboard", command=self.open_android_dashboard,
-            bg=t["card_alt"], fg=t["text"], activebackground=t["ctrl_active_bg"],
-            activeforeground=t["accent"], relief="flat", bd=0,
-            highlightbackground=t["border"], highlightthickness=1,
-            font=("Segoe UI", 9), padx=14, pady=7, cursor="hand2",
+        # Open Android Dashboard (Open Log moved to Settings!)
+        util_row = tk.Frame(self.body_frame, bg=t["bg"])
+        util_row.pack(fill="x", pady=(0, 8))
+        RoundedButton(
+            util_row, text="Open Android Dashboard", command=self.open_android_dashboard,
+            bg_parent=t["bg"], fill=t["card_alt"], hover_fill=t["ctrl_active_bg"],
+            fg=t["text"], border=t["border"], radius=10, width=210, height=36,
+            font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
-
-        tk.Button(
-            bottom, text="Open Log", command=self.open_log,
-            bg=t["card_alt"], fg=t["sub"], activebackground=t["ctrl_active_bg"],
-            activeforeground=t["text"], relief="flat", bd=0,
-            highlightbackground=t["border"], highlightthickness=1,
-            font=("Segoe UI", 9), padx=14, pady=7, cursor="hand2",
-        ).pack(side="right")
 
         tk.Label(
             self.body_frame, textvariable=self.message_var, bg=t["bg"], fg=t["sub"],
-            font=("Segoe UI", 9), wraplength=600,
-        ).pack(pady=(6, 0))
+            font=("Segoe UI", 9), wraplength=620,
+        ).pack(pady=(10, 0))
 
     def _build_themes_page(self, t: dict) -> None:
-        top = tk.Frame(self.body_frame, bg=t["bg"])
-        top.pack(fill="x", pady=(2, 8))
-        tk.Label(
-            top, text="THEMES", bg=t["bg"], fg=t["text"],
-            font=("Segoe UI", 13, "bold"),
-        ).pack(side="left")
-        tk.Label(
-            top, text="Changes apply instantly on PC & Android", bg=t["bg"],
-            fg=t["sub"], font=("Segoe UI", 9),
-        ).pack(side="right", pady=3)
+        # Scrollable body so all 8 themes + Dynamic Temp-Aware sliders + Baobao toggle fit comfortably
+        canvas = tk.Canvas(self.body_frame, bg=t["bg"], highlightthickness=0, bd=0)
+        scrollbar = ttk.Scrollbar(self.body_frame, orient="vertical", command=canvas.yview)
+        scroll_inner = tk.Frame(canvas, bg=t["bg"])
+        win_id = canvas.create_window((0, 0), window=scroll_inner, anchor="nw")
 
-        # Sync toggle + optional independent PC theme picker
-        ctrl_bar = tk.Frame(
-            self.body_frame, bg=t["card"],
-            highlightbackground=t["border"], highlightthickness=1,
-        )
-        ctrl_bar.pack(fill="x", pady=(0, 10))
-        inner_bar = tk.Frame(ctrl_bar, bg=t["card"])
-        inner_bar.pack(fill="x", padx=14, pady=8)
+        scroll_inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win_id, width=e.width))
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
 
-        tk.Checkbutton(
-            inner_bar, text="Sync PC app theme with Android dashboard",
-            variable=self.sync_themes_var, command=self._on_sync_themes_toggle,
-            bg=t["card"], fg=t["text"], selectcolor=t["card_alt"],
-            activebackground=t["card"], activeforeground=t["text"],
-            font=("Segoe UI", 9), cursor="hand2",
-        ).pack(side="left")
+        def _on_wheel(e):
+            canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+
+        canvas.bind_all("<MouseWheel>", _on_wheel)
+        canvas.bind("<Destroy>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+
+        top = tk.Frame(scroll_inner, bg=t["bg"])
+        top.pack(fill="x", pady=(0, 8))
+        tk.Label(top, text="THEMES", bg=t["bg"], fg=t["text"], font=("Segoe UI", 13, "bold")).pack(side="left")
+        tk.Label(top, text="Live-syncs to Android & PC", bg=t["bg"], fg=t["sub"], font=("Segoe UI", 9)).pack(side="right", pady=3)
+
+        # Sync toggle card
+        sync_card = RoundedCard(scroll_inner, t["bg"], t["card"], t["border"], radius=12, pad=10)
+        sync_card.pack(fill="x", pady=(0, 10))
+        sr = sync_card.inner
+        tk.Label(
+            sr, text="Sync PC app theme with Android dashboard", bg=t["card"],
+            fg=t["text"], font=("Segoe UI", 9, "bold"),
+        ).pack(side="left", padx=(4, 0))
+        ToggleSwitch(
+            sr, initial=self.settings["sync_themes"],
+            command=self._on_sync_themes_toggle,
+            bg_parent=t["card"], off_color=t["track"], on_color=t["accent"],
+            knob_off=t["sub"], knob_on=t["accent_text"],
+        ).pack(side="right", padx=2)
 
         if not self.settings["sync_themes"]:
-            pc_wrap = tk.Frame(inner_bar, bg=t["card"])
-            pc_wrap.pack(side="right")
-            tk.Label(pc_wrap, text="PC Theme:", bg=t["card"], fg=t["sub"], font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+            pc_card = RoundedCard(scroll_inner, t["bg"], t["card"], t["border"], radius=12, pad=10)
+            pc_card.pack(fill="x", pady=(0, 10))
+            pr = pc_card.inner
+            tk.Label(pr, text="PC App Theme", bg=t["card"], fg=t["text"], font=("Segoe UI", 9, "bold")).pack(side="left", padx=(4, 0))
             key_by_name = {v["name"]: k for k, v in self.themes.items()}
-            pc_combo = ttk.Combobox(
-                pc_wrap, state="readonly", style="PC.TCombobox",
-                values=list(key_by_name.keys()), width=18,
-            )
+            pc_combo = ttk.Combobox(pr, state="readonly", style="PC.TCombobox", values=list(key_by_name.keys()), width=20)
             pc_combo.set(self.themes.get(self.settings["pc_theme"], {}).get("name", "Monochrome"))
 
             def on_pc_theme(_e):
@@ -943,11 +1389,11 @@ class DashboardApp:
                     self._render_shell()
 
             pc_combo.bind("<<ComboboxSelected>>", on_pc_theme)
-            pc_combo.pack(side="left")
+            pc_combo.pack(side="right")
 
-        # 2-column grid of all 8 themes
-        grid = tk.Frame(self.body_frame, bg=t["bg"])
-        grid.pack(fill="both", expand=True)
+        # 2-column polished theme swatch cards
+        grid = tk.Frame(scroll_inner, bg=t["bg"])
+        grid.pack(fill="x")
         grid.columnconfigure(0, weight=1, uniform="tcol")
         grid.columnconfigure(1, weight=1, uniform="tcol")
 
@@ -955,131 +1401,218 @@ class DashboardApp:
         for idx, (key, info) in enumerate(self.themes.items()):
             r, c = divmod(idx, 2)
             selected = key == active_android
-            card = tk.Frame(
-                grid, bg=t["card"],
-                highlightbackground=t["accent"] if selected else t["border"],
-                highlightthickness=2 if selected else 1,
-                cursor="hand2",
+            card = RoundedCard(
+                grid, t["bg"], t["card"],
+                t["accent"] if selected else t["border"],
+                radius=12, pad=9,
             )
             card.grid(row=r, column=c, sticky="nsew", padx=(0 if c == 0 else 5, 5 if c == 0 else 0), pady=4)
+            row = card.inner
+            row.configure(cursor="hand2")
 
-            row = tk.Frame(card, bg=t["card"], cursor="hand2")
-            row.pack(fill="x", padx=12, pady=10)
-
-            swatch = tk.Frame(row, bg=info["bg"], width=36, height=36,
-                              highlightbackground=info["border"], highlightthickness=1)
+            swatch = ThemeSwatch(row, t["card"], info)
             swatch.pack(side="left", padx=(0, 10))
-            swatch.pack_propagate(False)
-            dot_color = info["gauge"]
-            tk.Frame(swatch, bg=dot_color, width=14, height=14).place(relx=0.5, rely=0.5, anchor="center")
+            swatch.configure(cursor="hand2")
 
             meta = tk.Frame(row, bg=t["card"], cursor="hand2")
             meta.pack(side="left", fill="x", expand=True)
-            title_lbl = tk.Label(
-                meta, text=info["name"], bg=t["card"], fg=t["text"],
-                font=("Segoe UI", 10, "bold"), anchor="w", cursor="hand2",
-            )
+            title_lbl = tk.Label(meta, text=info["name"], bg=t["card"], fg=t["text"],
+                                 font=("Segoe UI", 9, "bold"), anchor="w", cursor="hand2")
             title_lbl.pack(fill="x")
-            desc_lbl = tk.Label(
-                meta, text=info["description"], bg=t["card"], fg=t["sub"],
-                font=("Segoe UI", 8), anchor="w", wraplength=215, justify="left", cursor="hand2",
-            )
+            desc_lbl = tk.Label(meta, text=info["description"], bg=t["card"], fg=t["sub"],
+                                font=("Segoe UI", 8), anchor="w", wraplength=185, justify="left", cursor="hand2")
             desc_lbl.pack(fill="x")
 
-            badge = tk.Label(
-                row, text="ACTIVE" if selected else "", bg=t["card"], fg=t["accent"],
-                font=("Segoe UI", 7, "bold"),
-            )
-            badge.pack(side="right", padx=(4, 0))
+            badge = tk.Label(row, text="ACTIVE" if selected else "", bg=t["card"], fg=t["accent"],
+                             font=("Segoe UI", 7, "bold"), cursor="hand2")
+            badge.pack(side="right", padx=(4, 2))
 
-            for widget in (card, row, swatch, meta, title_lbl, desc_lbl, badge):
-                widget.bind("<Button-1>", lambda _e, k=key: self._select_android_theme(k))
+            for w in (card, row, swatch, meta, title_lbl, desc_lbl, badge):
+                w.bind("<Button-1>", lambda _e, k=key: self._select_android_theme(k))
+
+        # Dynamic Temp-Aware custom threshold sliders & colors
+        dyn_card = RoundedCard(scroll_inner, t["bg"], t["card"], t["border"], radius=12, pad=12)
+        dyn_card.pack(fill="x", pady=(10, 8))
+        dc = dyn_card.inner
+
+        tk.Label(
+            dc, text="DYNAMIC TEMP-AWARE SETTINGS", bg=t["card"], fg=t["text"],
+            font=("Segoe UI", 9, "bold"), anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            dc, text="Customize temperature thresholds and colors for the Dynamic Temp-Aware theme.",
+            bg=t["card"], fg=t["sub"], font=("Segoe UI", 8), anchor="w",
+        ).pack(fill="x", pady=(1, 8))
+
+        warm_row = tk.Frame(dc, bg=t["card"])
+        warm_row.pack(fill="x", pady=3)
+        warm_val_lbl = tk.Label(warm_row, text=f'Medium temp: {self.settings["temp_warm_c"]}\u00b0C',
+                                bg=t["card"], fg=t["text"], font=("Segoe UI", 9), width=18, anchor="w")
+        warm_val_lbl.pack(side="left")
+
+        warm_scale = tk.Scale(
+            warm_row, from_=35, to=90, orient="horizontal", showvalue=False,
+            bg=t["card"], fg=t["text"], troughcolor=t["track"],
+            activebackground=self.settings["temp_warm_color"],
+            highlightthickness=0, bd=0, length=200,
+        )
+        warm_scale.set(self.settings["temp_warm_c"])
+        warm_scale.pack(side="left", fill="x", expand=True, padx=10)
+
+        hot_row = tk.Frame(dc, bg=t["card"])
+        hot_row.pack(fill="x", pady=3)
+        hot_val_lbl = tk.Label(hot_row, text=f'Redline temp: {self.settings["temp_hot_c"]}\u00b0C',
+                               bg=t["card"], fg=t["text"], font=("Segoe UI", 9), width=18, anchor="w")
+        hot_val_lbl.pack(side="left")
+
+        hot_scale = tk.Scale(
+            hot_row, from_=40, to=105, orient="horizontal", showvalue=False,
+            bg=t["card"], fg=t["text"], troughcolor=t["track"],
+            activebackground=self.settings["temp_hot_color"],
+            highlightthickness=0, bd=0, length=200,
+        )
+        hot_scale.set(self.settings["temp_hot_c"])
+        hot_scale.pack(side="left", fill="x", expand=True, padx=10)
+
+        def on_warm_move(val):
+            w_val = int(float(val))
+            warm_val_lbl.configure(text=f"Medium temp: {w_val}\u00b0C")
+            if int(hot_scale.get()) < w_val + 5:
+                hot_scale.set(min(105, w_val + 5))
+                hot_val_lbl.configure(text=f"Redline temp: {int(hot_scale.get())}\u00b0C")
+
+        def on_hot_move(val):
+            h_val = int(float(val))
+            min_h = int(warm_scale.get()) + 5
+            if h_val < min_h:
+                h_val = min_h
+                hot_scale.set(h_val)
+            hot_val_lbl.configure(text=f"Redline temp: {h_val}\u00b0C")
+
+        def commit_thresholds(_e=None):
+            self.settings["temp_warm_c"] = int(warm_scale.get())
+            self.settings["temp_hot_c"] = max(self.settings["temp_warm_c"] + 5, int(hot_scale.get()))
+            save_settings(self.settings)
+
+        warm_scale.configure(command=on_warm_move)
+        hot_scale.configure(command=on_hot_move)
+        warm_scale.bind("<ButtonRelease-1>", commit_thresholds)
+        hot_scale.bind("<ButtonRelease-1>", commit_thresholds)
+
+        # Color pickers for Normal / Medium / Redline
+        col_row = tk.Frame(dc, bg=t["card"])
+        col_row.pack(fill="x", pady=(8, 2))
+        for label, key in (
+            ("Normal", "temp_normal_color"),
+            ("Medium", "temp_warm_color"),
+            ("Redline", "temp_hot_color"),
+        ):
+            hx = self.settings[key]
+            fg = "#000000" if _is_light_hex(hx) else "#FFFFFF"
+            RoundedButton(
+                col_row, text=f"{label}  {hx}",
+                command=lambda k=key, lb=label: self._pick_temp_color(k, lb),
+                bg_parent=t["card"], fill=hx, hover_fill=_blend_hex(hx, "#888888", 0.2),
+                fg=fg, border=t["border"], radius=8, width=148, height=30,
+                font=("Segoe UI", 8, "bold"),
+            ).pack(side="left", padx=(0, 8))
+
+        # Turn Baobao On/Off (at the very bottom of Themes as requested)
+        dog_card = RoundedCard(scroll_inner, t["bg"], t["card"], t["border"], radius=12, pad=12)
+        dog_card.pack(fill="x", pady=(2, 10))
+        dr = dog_card.inner
+        dt = tk.Frame(dr, bg=t["card"])
+        dt.pack(side="left", fill="x", expand=True)
+        tk.Label(dt, text="Turn Baobao On/Off", bg=t["card"], fg=t["text"],
+                 font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x")
+        tk.Label(
+            dt, text="Shows monochrome Baobao companion inside CPU & GPU cards in Dynamic Temp-Aware theme.",
+            bg=t["card"], fg=t["sub"], font=("Segoe UI", 8), anchor="w",
+        ).pack(fill="x")
+        ToggleSwitch(
+            dr, initial=self.settings["baobao_enabled"],
+            command=self._on_baobao_toggle,
+            bg_parent=t["card"], off_color=t["track"], on_color=t["accent"],
+            knob_off=t["sub"], knob_on=t["accent_text"],
+        ).pack(side="right", padx=2)
 
     def _build_settings_page(self, t: dict) -> None:
         tk.Label(
             self.body_frame, text="SETTINGS", bg=t["bg"], fg=t["text"],
             font=("Segoe UI", 13, "bold"), anchor="w",
-        ).pack(fill="x", pady=(2, 10))
+        ).pack(fill="x", pady=(2, 8))
 
-        card = tk.Frame(
-            self.body_frame, bg=t["card"],
-            highlightbackground=t["border"], highlightthickness=1,
-        )
+        card = RoundedCard(self.body_frame, t["bg"], t["card"], t["border"], radius=14, pad=12)
         card.pack(fill="x", pady=(0, 12))
+        inner = card.inner
 
-        def add_divider():
-            tk.Frame(card, bg=t["divider"], height=1).pack(fill="x", padx=14)
+        def add_div():
+            tk.Frame(inner, bg=t["divider"], height=1).pack(fill="x", pady=2)
 
-        # Start with Windows (installed version only)
-        row_su = tk.Frame(card, bg=t["card"])
-        row_su.pack(fill="x", padx=14, pady=9)
-        su_text = tk.Frame(row_su, bg=t["card"])
-        su_text.pack(side="left", fill="x", expand=True)
-        tk.Label(su_text, text="Start with Windows", bg=t["card"], fg=t["text"],
-                 font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x")
+        def add_switch_row(title: str, subtitle: str, initial: bool, cmd, enabled: bool = True):
+            r = tk.Frame(inner, bg=t["card"])
+            r.pack(fill="x", pady=6)
+            tx = tk.Frame(r, bg=t["card"])
+            tx.pack(side="left", fill="x", expand=True)
+            tk.Label(tx, text=title, bg=t["card"], fg=t["text"], font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x")
+            tk.Label(tx, text=subtitle, bg=t["card"], fg=t["sub"], font=("Segoe UI", 8), anchor="w").pack(fill="x")
+            sw = ToggleSwitch(
+                r, initial=initial, command=cmd,
+                bg_parent=t["card"], off_color=t["track"], on_color=t["accent"],
+                knob_off=t["sub"], knob_on=t["accent_text"],
+                state="normal" if enabled else "disabled",
+            )
+            sw.pack(side="right", padx=2)
+            return sw
+
         su_hint = (
             "Uses Windows Task Scheduler for seamless launch at sign-in"
             if self.installed
-            else "Available in the installed version only (portable build)"
+            else "Available in the installed version only (Portable build not supported)"
         )
-        tk.Label(su_text, text=su_hint, bg=t["card"], fg=t["sub"],
-                 font=("Segoe UI", 8), anchor="w").pack(fill="x")
-        su_chk = tk.Checkbutton(
-            row_su, variable=self.startup_var, command=self._on_startup_toggle,
-            bg=t["card"], fg=t["text"], selectcolor=t["card_alt"],
-            activebackground=t["card"], activeforeground=t["text"],
-            state="normal" if self.installed else "disabled", cursor="hand2",
+        self.startup_switch = add_switch_row(
+            "Start with Windows", su_hint,
+            self.startup_enabled, self._on_startup_toggle, enabled=self.installed,
         )
-        su_chk.pack(side="right")
-
-        add_divider()
-
-        def add_toggle(title: str, subtitle: str, var: tk.BooleanVar, cmd):
-            r = tk.Frame(card, bg=t["card"])
-            r.pack(fill="x", padx=14, pady=8)
-            tx = tk.Frame(r, bg=t["card"])
-            tx.pack(side="left", fill="x", expand=True)
-            tk.Label(tx, text=title, bg=t["card"], fg=t["text"],
-                     font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x")
-            tk.Label(tx, text=subtitle, bg=t["card"], fg=t["sub"],
-                     font=("Segoe UI", 8), anchor="w").pack(fill="x")
-            tk.Checkbutton(
-                r, variable=var, command=cmd,
-                bg=t["card"], fg=t["text"], selectcolor=t["card_alt"],
-                activebackground=t["card"], activeforeground=t["text"],
-                cursor="hand2",
-            ).pack(side="right")
-
-        add_toggle(
+        add_div()
+        add_switch_row(
+            "Minimize to system tray",
+            "When on, minimize hides straight to tray; when off, minimizes to taskbar",
+            self.settings["minimize_to_tray"],
+            lambda v: self._set_setting("minimize_to_tray", v),
+        )
+        add_div()
+        add_switch_row(
             "Auto-start monitoring on open",
-            "Automatically launches monitoring when a USB device is detected",
-            self.auto_monitor_var, self._save_ui_settings,
+            "Automatically starts monitoring when a USB device is detected",
+            self.settings["auto_start_monitoring"],
+            lambda v: self._set_setting("auto_start_monitoring", v),
         )
-        add_divider()
-        add_toggle(
+        add_div()
+        add_switch_row(
             "Start minimized to tray on Windows startup",
             "Starts quietly in the system tray when launched at logon",
-            self.min_on_autostart_var, self._save_ui_settings,
+            self.settings["start_minimized_on_autostart"],
+            lambda v: self._set_setting("start_minimized_on_autostart", v),
         )
-        add_divider()
-        add_toggle(
+        add_div()
+        add_switch_row(
             "Show Spotify Now Playing",
             "Hide the music bar to give hardware metric cards more room",
-            self.show_spotify_var, self._save_ui_settings,
+            self.settings["show_spotify"],
+            lambda v: self._set_setting("show_spotify", v),
         )
-        add_divider()
+        add_div()
 
-        # Refresh interval + temperature unit row
-        row_opts = tk.Frame(card, bg=t["card"])
-        row_opts.pack(fill="x", padx=14, pady=10)
-
+        row_opts = tk.Frame(inner, bg=t["card"])
+        row_opts.pack(fill="x", pady=8)
         tk.Label(row_opts, text="Refresh interval", bg=t["card"], fg=t["text"],
                  font=("Segoe UI", 9, "bold")).pack(side="left")
         iv_combo = ttk.Combobox(
             row_opts, state="readonly", style="PC.TCombobox",
             values=["2s", "3s", "5s", "10s"], width=6, textvariable=self.interval_var,
         )
-        iv_combo.bind("<<ComboboxSelected>>", lambda _e: self._save_ui_settings())
+        iv_combo.bind("<<ComboboxSelected>>", lambda _e: self._save_dropdown_settings())
         iv_combo.pack(side="left", padx=(10, 28))
 
         tk.Label(row_opts, text="Temperature unit", bg=t["card"], fg=t["text"],
@@ -1088,25 +1621,29 @@ class DashboardApp:
             row_opts, state="readonly", style="PC.TCombobox",
             values=["\u00b0C", "\u00b0F"], width=5, textvariable=self.temp_unit_var,
         )
-        unit_combo.bind("<<ComboboxSelected>>", lambda _e: self._save_ui_settings())
+        unit_combo.bind("<<ComboboxSelected>>", lambda _e: self._save_dropdown_settings())
         unit_combo.pack(side="left", padx=(10, 0))
 
-        # Quick utility actions
+        # Action buttons (Open Log moved here!)
         actions = tk.Frame(self.body_frame, bg=t["bg"])
         actions.pack(fill="x", pady=(2, 6))
-        tk.Button(
+        RoundedButton(
+            actions, text="Open Log", command=self.open_log,
+            bg_parent=t["bg"], fill=t["card_alt"], hover_fill=t["ctrl_active_bg"],
+            fg=t["text"], border=t["border"], radius=10, width=120, height=34,
+            font=("Segoe UI", 9),
+        ).pack(side="left", padx=(0, 8))
+        RoundedButton(
             actions, text="Open App Folder", command=self._open_app_folder,
-            bg=t["card_alt"], fg=t["text"], activebackground=t["ctrl_active_bg"],
-            activeforeground=t["accent"], relief="flat", bd=0,
-            highlightbackground=t["border"], highlightthickness=1,
-            font=("Segoe UI", 9), padx=14, pady=7, cursor="hand2",
+            bg_parent=t["bg"], fill=t["card_alt"], hover_fill=t["ctrl_active_bg"],
+            fg=t["text"], border=t["border"], radius=10, width=148, height=34,
+            font=("Segoe UI", 9),
         ).pack(side="left")
-        tk.Button(
-            actions, text="Reset Settings to Default", command=self._reset_settings,
-            bg=t["card_alt"], fg=t["sub"], activebackground=t["ctrl_active_bg"],
-            activeforeground=t["text"], relief="flat", bd=0,
-            highlightbackground=t["border"], highlightthickness=1,
-            font=("Segoe UI", 9), padx=14, pady=7, cursor="hand2",
+        RoundedButton(
+            actions, text="Reset Settings", command=self._reset_settings,
+            bg_parent=t["bg"], fill=t["card_alt"], hover_fill=t["ctrl_active_bg"],
+            fg=t["sub"], border=t["border"], radius=10, width=136, height=34,
+            font=("Segoe UI", 9),
         ).pack(side="right")
 
         tk.Label(
@@ -1118,63 +1655,62 @@ class DashboardApp:
         tk.Label(
             self.body_frame, text="ABOUT", bg=t["bg"], fg=t["text"],
             font=("Segoe UI", 13, "bold"), anchor="w",
-        ).pack(fill="x", pady=(2, 10))
+        ).pack(fill="x", pady=(2, 8))
 
-        card = tk.Frame(
-            self.body_frame, bg=t["card"],
-            highlightbackground=t["border"], highlightthickness=1,
-        )
+        card = RoundedCard(self.body_frame, t["bg"], t["card"], t["border"], radius=14, pad=18)
         card.pack(fill="x")
+        inner = card.inner
 
-        inner = tk.Frame(card, bg=t["card"])
-        inner.pack(fill="x", padx=20, pady=20)
-
-        tk.Label(
-            inner, text="PC DASHBOARD", bg=t["card"], fg=t["text"],
-            font=("Segoe UI", 18, "bold"), anchor="w",
-        ).pack(fill="x")
-
+        tk.Label(inner, text=APP_NAME, bg=t["card"], fg=t["text"], font=("Segoe UI", 19, "bold"), anchor="w").pack(fill="x")
         build_kind = "Installed Edition" if self.installed else "Portable Edition"
         tk.Label(
-            inner, text=f"Version {APP_VERSION}  \u00b7  {build_kind}  \u00b7  USB-Only",
+            inner, text=f"{APP_SUBTITLE}  \u00b7  v{APP_VERSION}  \u00b7  {build_kind}",
             bg=t["card"], fg=t["sub"], font=("Segoe UI", 9), anchor="w",
         ).pack(fill="x", pady=(2, 12))
 
         tk.Label(
             inner,
             text=(
-                "A lightweight Windows PC hardware monitor designed to turn an Android "
-                "phone or tablet (including Android 4.4+) into a dedicated external display "
-                "over USB ADB only \u2014 no Wi-Fi, Bluetooth, or LAN required.\n\n"
+                "PcDashboard is a lightweight Windows PC monitoring companion designed to "
+                "turn an Android phone or tablet (including Android 4.4+) into a dedicated "
+                "external display over USB ADB only \u2014 no Wi-Fi, Bluetooth, or LAN required.\n\n"
                 "Features dynamic CPU/GPU detection, LibreHardwareMonitor sensor snapshots, "
                 "native WinRT Spotify Now Playing with interactive playback controls, "
-                "switchable PC and Android themes, and minimal CPU/SSD overhead."
+                "8 customizable themes with the Baobao Dynamic Temp-Aware companion, "
+                "and minimal CPU/SSD overhead."
             ),
             bg=t["card"], fg=t["text"], font=("Segoe UI", 9),
-            justify="left", anchor="w", wraplength=580,
+            justify="left", anchor="w", wraplength=560,
         ).pack(fill="x", pady=(0, 14))
 
         tk.Frame(inner, bg=t["divider"], height=1).pack(fill="x", pady=(0, 12))
 
-        tk.Label(
-            inner, text="GITHUB REPOSITORY", bg=t["card"], fg=t["muted"],
-            font=("Segoe UI", 8, "bold"), anchor="w",
-        ).pack(fill="x")
-        link = tk.Label(
-            inner, text=REPO_URL, bg=t["card"], fg=t["accent"],
-            font=("Segoe UI", 9, "underline"), anchor="w", cursor="hand2",
-        )
+        tk.Label(inner, text="GITHUB REPOSITORY", bg=t["card"], fg=t["muted"],
+                 font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x")
+        link = tk.Label(inner, text=REPO_URL, bg=t["card"], fg=t["accent"],
+                        font=("Segoe UI", 9, "underline"), anchor="w", cursor="hand2")
         link.pack(fill="x", pady=(2, 10))
         link.bind("<Button-1>", lambda _e: webbrowser.open(REPO_URL))
 
-        tk.Label(
-            inner, text="Developed by Auritra Bose  \u00b7  GitHub: Arbose25",
-            bg=t["card"], fg=t["sub"], font=("Segoe UI", 9), anchor="w",
-        ).pack(fill="x")
+        RoundedButton(
+            inner, text="Check for Updates",
+            command=lambda: webbrowser.open(RELEASES_URL),
+            bg_parent=t["card"], fill=t["ctrl_bg"], hover_fill=t["ctrl_active_bg"],
+            fg=t["text"], border=t["border"], radius=10, width=165, height=34,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(anchor="w", pady=(0, 10))
+
+        tk.Label(inner, text="Developed by Auritra Bose  \u00b7  GitHub: Arbose25",
+                 bg=t["card"], fg=t["sub"], font=("Segoe UI", 9), anchor="w").pack(fill="x")
 
     # ------------------------------------------------------------------
     # SETTINGS & THEME HANDLERS
     # ------------------------------------------------------------------
+
+    def _set_setting(self, key: str, value) -> None:
+        self.settings[key] = value
+        save_settings(self.settings)
+        self.message_var.set("Settings saved and applied.")
 
     def _select_android_theme(self, key: str) -> None:
         if key not in self.themes:
@@ -1186,18 +1722,26 @@ class DashboardApp:
         self.message_var.set(f'Theme applied: {self.themes[key]["name"]}.')
         self._render_shell()
 
-    def _on_sync_themes_toggle(self) -> None:
-        sync = bool(self.sync_themes_var.get())
-        self.settings["sync_themes"] = sync
+    def _on_sync_themes_toggle(self, sync: bool) -> None:
+        self.settings["sync_themes"] = bool(sync)
         if sync:
             self.settings["pc_theme"] = self.settings["android_theme"]
         save_settings(self.settings)
         self._render_shell()
 
-    def _save_ui_settings(self) -> None:
-        self.settings["auto_start_monitoring"] = bool(self.auto_monitor_var.get())
-        self.settings["start_minimized_on_autostart"] = bool(self.min_on_autostart_var.get())
-        self.settings["show_spotify"] = bool(self.show_spotify_var.get())
+    def _on_baobao_toggle(self, enabled: bool) -> None:
+        self.settings["baobao_enabled"] = bool(enabled)
+        save_settings(self.settings)
+        self.message_var.set("Baobao companion " + ("enabled." if enabled else "disabled."))
+
+    def _pick_temp_color(self, key: str, label: str) -> None:
+        chosen = colorchooser.askcolor(color=self.settings[key], title=f"Select {label} Temperature Color")
+        if chosen and chosen[1]:
+            self.settings[key] = chosen[1].upper()
+            save_settings(self.settings)
+            self._render_shell()
+
+    def _save_dropdown_settings(self) -> None:
         raw_iv = self.interval_var.get().rstrip("s")
         try:
             self.settings["refresh_seconds"] = max(2, min(30, int(raw_iv)))
@@ -1207,25 +1751,20 @@ class DashboardApp:
         save_settings(self.settings)
         self.message_var.set("Settings saved and applied.")
 
-    def _on_startup_toggle(self) -> None:
+    def _on_startup_toggle(self, desired: bool) -> None:
         if not self.installed:
-            self.startup_var.set(False)
             return
-        desired = bool(self.startup_var.get())
         ok, msg = set_startup_task_enabled(desired)
         if not ok:
-            self.startup_var.set(not desired)
-            messagebox.showerror("PC Dashboard", msg)
+            if hasattr(self, "startup_switch"):
+                self.startup_switch.set(not desired)
+            messagebox.showerror(APP_NAME, msg)
         else:
             self.startup_enabled = desired
             self.message_var.set(msg)
 
     def _reset_settings(self) -> None:
         self.settings = dict(DEFAULT_SETTINGS)
-        self.sync_themes_var.set(self.settings["sync_themes"])
-        self.auto_monitor_var.set(self.settings["auto_start_monitoring"])
-        self.min_on_autostart_var.set(self.settings["start_minimized_on_autostart"])
-        self.show_spotify_var.set(self.settings["show_spotify"])
         self.interval_var.set(f'{self.settings["refresh_seconds"]}s')
         self.temp_unit_var.set("\u00b0C")
         save_settings(self.settings)
@@ -1236,7 +1775,7 @@ class DashboardApp:
         try:
             os.startfile(ROOT)
         except Exception as exc:
-            messagebox.showerror("PC Dashboard", str(exc))
+            messagebox.showerror(APP_NAME, str(exc))
 
     def _on_device_selected(self, _e=None) -> None:
         if self.device_combo is not None:
@@ -1250,12 +1789,7 @@ class DashboardApp:
         dot = self.status_dots.get(key)
         if not dot:
             return
-        colors = {
-            "active": t["accent"],
-            "working": t["sub"],
-            "idle": t["muted"],
-            "warn": t["sub"],
-        }
+        colors = {"active": t["accent"], "working": t["sub"], "idle": t["muted"], "warn": t["sub"]}
         dot.configure(fg=colors.get(state, t["muted"]))
 
     def _set_dot(self, key: str, state: str) -> None:
@@ -1265,16 +1799,12 @@ class DashboardApp:
     def _set_pill(self, text: str, active: bool = False) -> None:
         self.pill_text = text
         self._pill_active = active
-        if hasattr(self, "state_pill") and self.state_pill.winfo_exists():
-            t = self._pc_theme()
-            self.state_pill.configure(
-                text=text,
-                bg=t["accent"] if active else t["card_alt"],
-                fg=t["accent_text"] if active else t["sub"],
-            )
+        self._draw_pill()
 
     def _on_unmap(self, event) -> None:
         if self._exiting or not self._tray_available:
+            return
+        if not self.settings.get("minimize_to_tray", False):
             return
         if event.widget is self.root and self.root.state() == "iconic" and not self._hidden_to_tray:
             self.root.after(10, self.hide_to_tray)
@@ -1319,17 +1849,17 @@ class DashboardApp:
                 elif kind == "error":
                     self.starting = False
                     if self.start_button and self.start_button.winfo_exists():
-                        self.start_button.configure(state="normal")
+                        self.start_button.set_state("normal")
                     self._set_pill("ERROR", active=False)
                     self._set_dot("monitor", "idle")
-                    messagebox.showerror("PC Dashboard", message)
+                    messagebox.showerror(APP_NAME, message)
                 elif kind == "started":
                     self.starting = False
                     self.running = True
                     if self.start_button and self.start_button.winfo_exists():
-                        self.start_button.configure(state="disabled")
+                        self.start_button.set_state("disabled")
                     if self.stop_button and self.stop_button.winfo_exists():
-                        self.stop_button.configure(state="normal")
+                        self.stop_button.set_state("normal")
                     self.status_vars["monitor"].set("Running")
                     self.status_vars["android"].set("Dashboard opened")
                     self._set_dot("monitor", "active")
@@ -1358,9 +1888,9 @@ class DashboardApp:
             self._set_dot("monitor", "idle")
             self._set_pill("IDLE", active=False)
             if self.stop_button and self.stop_button.winfo_exists():
-                self.stop_button.configure(state="disabled")
+                self.stop_button.set_state("disabled")
             if self.start_button and self.start_button.winfo_exists():
-                self.start_button.configure(state="normal")
+                self.start_button.set_state("normal")
             self.post("message", "The monitoring script stopped. Check monitor.log for details.")
         self.root.after(250, self._process_events)
 
@@ -1483,15 +2013,15 @@ class DashboardApp:
             self.selected_device = self.device_combo.get().strip() or self.selected_device
         device = self.selected_device.strip()
         if not device:
-            messagebox.showwarning("PC Dashboard", "Connect and authorize an Android device first, then press Refresh.")
+            messagebox.showwarning(APP_NAME, "Connect and authorize an Android device first, then press Refresh.")
             return
         missing = [str(p) for p in (self.monitor_script, self.adb) if not p.is_file()]
         if missing:
-            messagebox.showerror("PC Dashboard", "Required files are missing:\n" + "\n".join(missing))
+            messagebox.showerror(APP_NAME, "Required files are missing:\n" + "\n".join(missing))
             return
         self.starting = True
         if self.start_button and self.start_button.winfo_exists():
-            self.start_button.configure(state="disabled")
+            self.start_button.set_state("disabled")
         self._set_pill("STARTING", active=False)
         self.message_var.set("Starting hardware monitor and Android dashboard...")
         threading.Thread(target=self._start_worker, args=(device,), daemon=True).start()
@@ -1606,14 +2136,14 @@ class DashboardApp:
             self.post("started", "ok")
         except Exception as exc:
             self.post("error", str(exc))
-            self.stop_processes()
+            self.stop_processes(kill_adb=False)
 
     def open_android_dashboard(self) -> None:
         device = self.selected_device.strip()
         if self.device_combo and self.device_combo.winfo_exists():
             device = self.device_combo.get().strip() or device
         if not device:
-            messagebox.showinfo("PC Dashboard", "No Android device selected.")
+            messagebox.showinfo(APP_NAME, "No Android device selected.")
             return
         try:
             if not self.running:
@@ -1634,17 +2164,17 @@ class DashboardApp:
                 "-n", self.viewer_package + "/com.pcdashboard.viewer.MainActivity",
             ], timeout=20)
             if result.returncode != 0:
-                messagebox.showerror("PC Dashboard", result.stderr or result.stdout)
+                messagebox.showerror(APP_NAME, result.stderr or result.stdout)
         except Exception as exc:
-            messagebox.showerror("PC Dashboard", str(exc))
+            messagebox.showerror(APP_NAME, str(exc))
 
     def open_log(self) -> None:
         path = ROOT / "monitor.log"
         if not path.exists():
-            path.write_text("PC Dashboard log will appear here.\n", encoding="utf-8")
+            path.write_text(f"{APP_NAME} log will appear here.\n", encoding="utf-8")
         os.startfile(path)
 
-    def stop_processes(self) -> None:
+    def stop_processes(self, kill_adb: bool = True) -> None:
         if self.monitor_proc and self.monitor_proc.poll() is None:
             if os.name == "nt":
                 try:
@@ -1666,23 +2196,38 @@ class DashboardApp:
                 pass
             self.log_handle = None
 
-        if self.owns_lhm and self.lhm_proc and self.lhm_proc.poll() is None:
-            self.lhm_proc.terminate()
+        if self.lhm_proc and self.lhm_proc.poll() is None and self.owns_lhm:
+            if os.name == "nt":
+                try:
+                    run_capture(["taskkill", "/T", "/F", "/PID", str(self.lhm_proc.pid)], timeout=6)
+                except Exception:
+                    self.lhm_proc.terminate()
+            else:
+                self.lhm_proc.terminate()
             try:
-                self.lhm_proc.wait(timeout=5)
+                self.lhm_proc.wait(timeout=4)
             except subprocess.TimeoutExpired:
                 self.lhm_proc.kill()
         self.lhm_proc = None
         self.owns_lhm = False
 
+        if kill_adb:
+            if self.adb.is_file():
+                try:
+                    run_capture([str(self.adb), "kill-server"], timeout=5)
+                except Exception:
+                    pass
+            # Ensure no adb.exe / LibreHardwareMonitor.exe / monitor-v6.ps1 from this folder lingers.
+            kill_processes_in_root()
+
     def stop_all(self) -> None:
-        self.stop_processes()
+        self.stop_processes(kill_adb=True)
         self.running = False
         self.starting = False
         if self.start_button and self.start_button.winfo_exists():
-            self.start_button.configure(state="normal")
+            self.start_button.set_state("normal")
         if self.stop_button and self.stop_button.winfo_exists():
-            self.stop_button.configure(state="disabled")
+            self.stop_button.set_state("disabled")
         self.status_vars["monitor"].set("Stopped")
         self.status_vars["android"].set("Stopped")
         self.status_vars["lhm"].set("Stopped")
@@ -1690,15 +2235,15 @@ class DashboardApp:
         self._set_dot("android", "idle")
         self._set_dot("lhm", "idle")
         self._set_pill("IDLE", active=False)
-        self.message_var.set("PC Dashboard stopped.")
+        self.message_var.set(f"{APP_NAME} stopped.")
 
     def close(self, confirm: bool = True) -> None:
         if confirm and (self.running or self.starting):
-            if not messagebox.askyesno("PC Dashboard", "Stop monitoring and exit?"):
+            if not messagebox.askyesno(APP_NAME, "Stop monitoring and exit?"):
                 return
         self._exiting = True
         self.tray.stop()
-        self.stop_processes()
+        self.stop_processes(kill_adb=True)
         self.root.destroy()
 
 
@@ -1723,7 +2268,7 @@ def main() -> None:
     if not acquire_single_instance():
         temp = tk.Tk()
         temp.withdraw()
-        messagebox.showinfo("PC Dashboard", "PC Dashboard is already running.")
+        messagebox.showinfo(APP_NAME, f"{APP_NAME} is already running.")
         temp.destroy()
         return
     autostart_launch = "--autostart" in sys.argv[1:]
