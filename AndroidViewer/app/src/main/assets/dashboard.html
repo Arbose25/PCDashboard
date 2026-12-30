@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, height=device-height, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>PcDashboard</title>
+<style>
+html,body,div,table,tr,td,span,img,a{-webkit-box-sizing:border-box;box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+html,body{margin:0;padding:0;width:100%;height:100%;background:#000000;color:#F5F5F5;font-family:Arial,sans-serif;overflow:hidden}
+.shell{width:100%;height:100%;padding:0 2px}
+table.dashboard{border-collapse:separate;border-spacing:6px 5px;table-layout:fixed;width:100%;height:100%}
+td.card{padding:6px 10px;background:#090909;border:1px solid #303030;border-radius:6px;vertical-align:middle;overflow:hidden}
+td.header{height:7%;background:#000000;border:0;padding:0 2px;vertical-align:middle}
+td.footer{height:6%;background:#000000;border:0;color:#AAAAAA;font-size:11px;padding:0 2px;vertical-align:middle}
+td.music{padding:6px 10px}
+table.inner{border-collapse:collapse;border-spacing:0;table-layout:fixed;width:100%;height:100%;background:transparent}
+table.inner td{padding:0;border:0;border-radius:0;background:transparent;vertical-align:middle;overflow:hidden}
+.brand{font-size:18px;font-weight:bold;letter-spacing:1.2px;color:#F5F5F5;text-align:left}
+.meta{font-size:11px;color:#AAAAAA;text-align:right;white-space:nowrap}
+td.gauge-cell{width:92px;text-align:left}
+td.metric-cell{padding-left:6px;vertical-align:middle}
+td.dog-cell{width:84px;text-align:right;vertical-align:middle;padding-right:2px;display:none}
+.dog-img{display:block;width:76px;height:76px;margin-left:auto}
+.gauge-box{position:relative;width:82px;height:82px}
+.gauge-svg{display:block;width:82px;height:82px}
+.gauge-label{position:absolute;top:0;left:0;width:82px;height:82px;display:table}
+.gauge-text{display:table-cell;width:82px;height:82px;vertical-align:middle;text-align:center;color:#F5F5F5;font-family:Arial,sans-serif;font-size:21px;font-weight:bold;line-height:1}
+.gauge-text.compact{font-size:17px}
+.heading{font-size:15px;font-weight:bold;letter-spacing:0.6px;color:#F5F5F5;margin-bottom:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub{font-size:11px;color:#AAAAAA;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.value{font-size:20px;font-weight:bold;color:#F5F5F5;margin:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.small{font-size:12px;color:#AAAAAA;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.net-row{font-size:13px;color:#F5F5F5;line-height:1.55;white-space:nowrap}
+.net-label{color:#AAAAAA}
+td.art-cell{width:84px}
+.album{display:block;width:74px;height:74px;border-radius:6px;background:#161616}
+img.album{display:none}
+td.song-cell{padding:0 14px}
+.musicstatus{font-size:10px;color:#6E6E6E;letter-spacing:0.8px;margin-bottom:3px;white-space:nowrap}
+.song{font-size:16px;font-weight:bold;color:#F5F5F5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.artist{font-size:13px;color:#AAAAAA;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+td.ctrl-cell{width:228px;text-align:right;white-space:nowrap}
+a.control{display:inline-block;width:36px;height:36px;margin-left:5px;vertical-align:middle;text-align:center;text-decoration:none;border-radius:18px;border:1px solid transparent;-webkit-tap-highlight-color:rgba(0,0,0,0)}
+a.control svg{width:22px;height:22px;margin-top:6px;fill:none;stroke:#F5F5F5;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+a.control.muted svg{stroke:#6E6E6E}
+a.control.active{border-color:#555555;background:#1A1A1A}
+a.control.active svg{stroke:#FFFFFF}
+a.control.play{border-color:#303030;background:#161616}
+a.control.play svg{fill:#FFFFFF;stroke:#FFFFFF}
+a.control.pressed{opacity:0.55;-webkit-transform:scale(0.9);transform:scale(0.9)}
+.footer-credit{color:#AAAAAA;font-size:11px;text-align:center;white-space:nowrap}
+.gh-wrap{display:inline-block;margin-left:8px;vertical-align:middle;color:#F5F5F5}
+.gh-icon{width:13px;height:13px;fill:#F5F5F5;vertical-align:middle;margin-right:4px;margin-top:-2px}
+@media(min-width:1200px){
+.brand{font-size:24px}.meta{font-size:14px}
+td.gauge-cell{width:120px}
+td.dog-cell{width:110px}.dog-img{width:98px;height:98px}
+.gauge-box,.gauge-svg,.gauge-label,.gauge-text{width:106px;height:106px}
+.gauge-text{font-size:27px}.gauge-text.compact{font-size:22px}
+.heading{font-size:21px}.sub{font-size:15px}.value{font-size:27px}.small{font-size:16px}.net-row{font-size:17px}
+td.art-cell{width:110px}.album{width:96px;height:96px;border-radius:8px}
+.musicstatus{font-size:13px}.song{font-size:21px}.artist{font-size:16px}
+td.ctrl-cell{width:290px}a.control{width:46px;height:46px;margin-left:7px;border-radius:23px}a.control svg{width:28px;height:28px;margin-top:8px}
+td.footer,.footer-credit{font-size:14px}.gh-icon{width:16px;height:16px}
+}
+</style>
+<style id="dynTheme"></style>
+</head>
+<body>
+<div class="shell">
+<table class="dashboard">
+<tr style="height:7%">
+<td colspan="6" class="header">
+<table class="inner"><tr>
+<td class="brand">PcDashboard</td>
+<td class="meta" id="metaLine">USB CONNECTED</td>
+</tr></table>
+</td>
+</tr>
+<tr id="row1" style="height:23%">
+<td colspan="3" class="card">
+<table class="inner"><tr>
+<td class="gauge-cell">
+<div class="gauge-box">
+<svg class="gauge-svg" viewBox="0 0 120 120" width="82" height="82" xmlns="http://www.w3.org/2000/svg">
+<circle id="trkCpu" cx="60" cy="60" r="48" fill="none" stroke="#292929" stroke-width="9"/>
+<circle id="arcCpu" cx="60" cy="60" r="48" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" stroke-dasharray="0 301.59" transform="rotate(-90 60 60)" visibility="hidden"/>
+</svg>
+<div class="gauge-label"><span class="gauge-text" id="lblCpu">0%</span></div>
+</div>
+</td>
+<td class="metric-cell">
+<div class="heading">CPU</div>
+<div class="sub" id="cpuName">Processor</div>
+<div class="value" id="cpuVal">0.0% &nbsp; | &nbsp; N/A</div>
+<div class="small">Processor utilization</div>
+</td>
+<td class="dog-cell" id="cpuDogCell"><img class="dog-img" id="cpuDogImg" src="" alt=""></td>
+</tr></table>
+</td>
+<td colspan="3" class="card">
+<table class="inner"><tr>
+<td class="gauge-cell">
+<div class="gauge-box">
+<svg class="gauge-svg" viewBox="0 0 120 120" width="82" height="82" xmlns="http://www.w3.org/2000/svg">
+<circle id="trkGpu" cx="60" cy="60" r="48" fill="none" stroke="#292929" stroke-width="9"/>
+<circle id="arcGpu" cx="60" cy="60" r="48" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" stroke-dasharray="0 301.59" transform="rotate(-90 60 60)" visibility="hidden"/>
+</svg>
+<div class="gauge-label"><span class="gauge-text" id="lblGpu">0%</span></div>
+</div>
+</td>
+<td class="metric-cell">
+<div class="heading">GPU</div>
+<div class="sub" id="gpuName">Graphics</div>
+<div class="value" id="gpuVal">0.0% &nbsp; | &nbsp; N/A</div>
+<div class="small">Graphics utilization</div>
+</td>
+<td class="dog-cell" id="gpuDogCell"><img class="dog-img" id="gpuDogImg" src="" alt=""></td>
+</tr></table>
+</td>
+</tr>
+<tr id="row2" style="height:22%">
+<td colspan="2" class="card">
+<table class="inner"><tr>
+<td class="gauge-cell">
+<div class="gauge-box">
+<svg class="gauge-svg" viewBox="0 0 120 120" width="82" height="82" xmlns="http://www.w3.org/2000/svg">
+<circle id="trkRam" cx="60" cy="60" r="48" fill="none" stroke="#292929" stroke-width="9"/>
+<circle id="arcRam" cx="60" cy="60" r="48" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" stroke-dasharray="0 301.59" transform="rotate(-90 60 60)" visibility="hidden"/>
+</svg>
+<div class="gauge-label"><span class="gauge-text" id="lblRam">0%</span></div>
+</div>
+</td>
+<td class="metric-cell">
+<div class="heading">RAM</div>
+<div class="sub">Memory</div>
+<div class="value" id="ramVal">0.0%</div>
+<div class="small" id="ramSub">0.0 / 0.0 GB</div>
+</td>
+</tr></table>
+</td>
+<td colspan="2" class="card">
+<table class="inner"><tr>
+<td class="gauge-cell">
+<div class="gauge-box">
+<svg class="gauge-svg" viewBox="0 0 120 120" width="82" height="82" xmlns="http://www.w3.org/2000/svg">
+<circle id="trkDisk" cx="60" cy="60" r="48" fill="none" stroke="#292929" stroke-width="9"/>
+<circle id="arcDisk" cx="60" cy="60" r="48" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" stroke-dasharray="0 301.59" transform="rotate(-90 60 60)" visibility="hidden"/>
+</svg>
+<div class="gauge-label"><span class="gauge-text" id="lblDisk">0%</span></div>
+</div>
+</td>
+<td class="metric-cell">
+<div class="heading">DISK ACTIVITY</div>
+<div class="sub">Physical disk</div>
+<div class="value" id="diskVal">0.0%</div>
+<div class="small">System storage activity</div>
+</td>
+</tr></table>
+</td>
+<td colspan="2" class="card">
+<div class="heading">NETWORK</div>
+<div class="net-row"><span class="net-label">Download:</span> <span id="netDl">0.00 MB/s</span></div>
+<div class="net-row"><span class="net-label">Upload:</span> <span id="netUl">0.00 MB/s</span></div>
+<div class="small" id="uptimeTxt">Uptime: 0D 0H 0M</div>
+</td>
+</tr>
+<tr id="row3" style="height:21%">
+<td colspan="3" class="card">
+<table class="inner"><tr>
+<td class="gauge-cell">
+<div class="gauge-box">
+<svg class="gauge-svg" viewBox="0 0 120 120" width="82" height="82" xmlns="http://www.w3.org/2000/svg">
+<circle id="trkCpuT" cx="60" cy="60" r="48" fill="none" stroke="#292929" stroke-width="9"/>
+<circle id="arcCpuT" cx="60" cy="60" r="48" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" stroke-dasharray="0 301.59" transform="rotate(-90 60 60)" visibility="hidden"/>
+</svg>
+<div class="gauge-label"><span class="gauge-text" id="lblCpuT">N/A</span></div>
+</div>
+</td>
+<td class="metric-cell">
+<div class="heading">CPU TEMPERATURE</div>
+<div class="value" id="cpuTVal">N/A</div>
+<div class="small">Processor sensor</div>
+</td>
+</tr></table>
+</td>
+<td colspan="3" class="card">
+<table class="inner"><tr>
+<td class="gauge-cell">
+<div class="gauge-box">
+<svg class="gauge-svg" viewBox="0 0 120 120" width="82" height="82" xmlns="http://www.w3.org/2000/svg">
+<circle id="trkGpuT" cx="60" cy="60" r="48" fill="none" stroke="#292929" stroke-width="9"/>
+<circle id="arcGpuT" cx="60" cy="60" r="48" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" stroke-dasharray="0 301.59" transform="rotate(-90 60 60)" visibility="hidden"/>
+</svg>
+<div class="gauge-label"><span class="gauge-text" id="lblGpuT">N/A</span></div>
+</div>
+</td>
+<td class="metric-cell">
+<div class="heading">GPU TEMPERATURE</div>
+<div class="value" id="gpuTVal">N/A</div>
+<div class="small">Graphics sensor</div>
+</td>
+</tr></table>
+</td>
+</tr>
+<tr id="rowSpotify" style="height:21%">
+<td colspan="6" class="card music">
+<table class="inner"><tr>
+<td class="art-cell"><div class="album" id="artBlank"></div><img class="album" id="artImg" src="" alt=""></td>
+<td class="song-cell">
+<div class="musicstatus" id="spStatus">NOW PLAYING &middot; NO MUSIC</div>
+<div class="song" id="spTitle">Nothing playing</div>
+<div class="artist" id="spArtist">Open Spotify to start</div>
+</td>
+<td class="ctrl-cell">
+<a class="control muted" id="btnShuffle" href="javascript:void(0)" data-cmd="shuffle"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M4 4l5 5m4 4 3 3"/></svg></a>
+<a class="control" id="btnPrev" href="javascript:void(0)" data-cmd="prev"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 5v14M19 5L8 12l11 7z"/></svg></a>
+<a class="control play" id="btnPlay" href="javascript:void(0)" data-cmd="play"><svg id="svgPlay" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path id="pPlay" d="M7 4l13 8-13 8z"/><path id="pPause" d="M8 5v14M16 5v14" visibility="hidden"/></svg></a>
+<a class="control" id="btnNext" href="javascript:void(0)" data-cmd="next"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 5v14M5 5l11 7-11 7z"/></svg></a>
+<a class="control muted" id="btnRepeat" href="javascript:void(0)" data-cmd="repeat"><svg id="svgRepeat" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3"/><path id="pRep1" d="M11 10.5l1.5-1v5" visibility="hidden"/></svg></a>
+</td>
+</tr></table>
+</td>
+</tr>
+<tr style="height:6%">
+<td colspan="6" class="footer">
+<div class="footer-credit">Developed by Auritra Bose <span class="gh-wrap"><svg class="gh-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span>Arbose25</span></span></div>
+</td>
+</tr>
+</table>
+</div>
+<script type="text/javascript">
+(function(){
+  var CIRC = 2 * Math.PI * 48;
+
+  function $(id){ return document.getElementById(id); }
+
+  var els = {
+    dynTheme: $('dynTheme'),
+    metaLine: $('metaLine'),
+    row1: $('row1'), row2: $('row2'), row3: $('row3'), rowSpotify: $('rowSpotify'),
+    cpuName: $('cpuName'), gpuName: $('gpuName'),
+    cpuVal: $('cpuVal'), gpuVal: $('gpuVal'),
+    ramVal: $('ramVal'), ramSub: $('ramSub'),
+    diskVal: $('diskVal'),
+    netDl: $('netDl'), netUl: $('netUl'), uptimeTxt: $('uptimeTxt'),
+    cpuTVal: $('cpuTVal'), gpuTVal: $('gpuTVal'),
+    cpuDogCell: $('cpuDogCell'), cpuDogImg: $('cpuDogImg'),
+    gpuDogCell: $('gpuDogCell'), gpuDogImg: $('gpuDogImg'),
+    artBlank: $('artBlank'), artImg: $('artImg'),
+    spStatus: $('spStatus'), spTitle: $('spTitle'), spArtist: $('spArtist'),
+    btnShuffle: $('btnShuffle'), btnPrev: $('btnPrev'), btnPlay: $('btnPlay'), btnNext: $('btnNext'), btnRepeat: $('btnRepeat'),
+    pPlay: $('pPlay'), pPause: $('pPause'), pRep1: $('pRep1')
+  };
+
+  var gauges = {
+    cpu:  { trk: $('trkCpu'),  arc: $('arcCpu'),  lbl: $('lblCpu'),  last: '' },
+    gpu:  { trk: $('trkGpu'),  arc: $('arcGpu'),  lbl: $('lblGpu'),  last: '' },
+    ram:  { trk: $('trkRam'),  arc: $('arcRam'),  lbl: $('lblRam'),  last: '' },
+    disk: { trk: $('trkDisk'), arc: $('arcDisk'), lbl: $('lblDisk'), last: '' },
+    cpuT: { trk: $('trkCpuT'), arc: $('arcCpuT'), lbl: $('lblCpuT'), last: '' },
+    gpuT: { trk: $('trkGpuT'), arc: $('arcGpuT'), lbl: $('lblGpuT'), last: '' }
+  };
+
+  var cache = {
+    themeSig: '',
+    showSp: null,
+    cpuName: '', gpuName: '',
+    meta: '', cpuVal: '', gpuVal: '',
+    ramVal: '', ramSub: '', diskVal: '',
+    netDl: '', netUl: '', uptime: '',
+    cpuTVal: '', gpuTVal: '',
+    cpuMood: '', gpuMood: '',
+    spStatus: '', spTitle: '', spArtist: '',
+    spArt: null, spPlaying: null, spShuffle: null, spRepeat: ''
+  };
+
+  var curSp = {
+    status: 'NO MUSIC',
+    playing: false,
+    shuffle: false,
+    repeat: 'NONE'
+  };
+
+  function setText(el, key, val){
+    if (cache[key] === val) return;
+    cache[key] = val;
+    el.textContent = val;
+  }
+
+  function setGauge(name, pct, color, trackColor, text){
+    var g = gauges[name];
+    var v = pct;
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    var dash = Math.round((CIRC * v / 100) * 100) / 100;
+    var gap = Math.round(Math.max(0, CIRC - dash) * 100) / 100;
+    var sig = dash + '|' + color + '|' + trackColor + '|' + text;
+    if (g.last === sig) return;
+    g.last = sig;
+
+    g.trk.setAttribute('stroke', trackColor);
+    if (dash > 0.25) {
+      g.arc.setAttribute('stroke', color);
+      g.arc.setAttribute('stroke-dasharray', dash + ' ' + gap);
+      g.arc.setAttribute('visibility', 'visible');
+    } else {
+      g.arc.setAttribute('visibility', 'hidden');
+    }
+    g.lbl.textContent = text;
+    g.lbl.className = (text.length >= 4) ? 'gauge-text compact' : 'gauge-text';
+  }
+
+  function applyTheme(t){
+    if (!t) return;
+    var sig = [t.bg,t.card,t.border,t.text,t.sub,t.muted,t.ctrl_bg,t.ctrl_active_bg,t.ctrl_active_border,t.art_bg,t.gauge].join('|');
+    if (cache.themeSig === sig) return;
+    cache.themeSig = sig;
+    var css =
+      'html,body,td.header,td.footer{background:' + t.bg + ';color:' + t.text + '}' +
+      'td.card{background:' + t.card + ';border-color:' + t.border + '}' +
+      '.brand,.gauge-text,.heading,.value,.net-row,.song,.gh-wrap{color:' + t.text + '}' +
+      '.meta,.sub,.small,.net-label,.artist,.footer-credit{color:' + t.sub + '}' +
+      '.musicstatus{color:' + t.muted + '}' +
+      '.album{background:' + t.art_bg + '}' +
+      'a.control svg{stroke:' + t.text + '}' +
+      'a.control.muted svg{stroke:' + t.muted + '}' +
+      'a.control.active{border-color:' + t.ctrl_active_border + ';background:' + t.ctrl_active_bg + '}' +
+      'a.control.active svg{stroke:' + t.gauge + '}' +
+      'a.control.play{border-color:' + t.border + ';background:' + t.ctrl_bg + '}' +
+      'a.control.play svg{fill:' + t.gauge + ';stroke:' + t.gauge + '}' +
+      '.gh-icon{fill:' + t.text + '}';
+    els.dynTheme.textContent = css;
+  }
+
+  function setDog(cell, img, cacheKey, mood){
+    if (cache[cacheKey] === mood) return;
+    cache[cacheKey] = mood;
+    var map = window.PCD_BAOBAO;
+    if (!mood || !map || !map[mood]) {
+      cell.style.display = 'none';
+      return;
+    }
+    var uri = map[mood];
+    if (img.src !== uri) img.src = uri;
+    cell.style.display = 'table-cell';
+  }
+
+  function setPlayVisual(playing){
+    if (cache.spPlaying === playing) return;
+    cache.spPlaying = playing;
+    els.pPlay.setAttribute('visibility', playing ? 'hidden' : 'visible');
+    els.pPause.setAttribute('visibility', playing ? 'visible' : 'hidden');
+  }
+
+  function setShuffleVisual(on){
+    if (cache.spShuffle === on) return;
+    cache.spShuffle = on;
+    var base = on ? 'control active' : 'control muted';
+    if (els.btnShuffle.className.indexOf('pressed') >= 0) base += ' pressed';
+    els.btnShuffle.className = base;
+  }
+
+  function setRepeatVisual(mode){
+    if (cache.spRepeat === mode) return;
+    cache.spRepeat = mode;
+    var active = (mode === 'LIST' || mode === 'TRACK');
+    var base = active ? 'control active' : 'control muted';
+    if (els.btnRepeat.className.indexOf('pressed') >= 0) base += ' pressed';
+    els.btnRepeat.className = base;
+    els.pRep1.setAttribute('visibility', (mode === 'TRACK') ? 'visible' : 'hidden');
+  }
+
+  function setStatusLine(status){
+    var txt = 'NOW PLAYING \u00B7 ' + (status || 'NO MUSIC');
+    setText(els.spStatus, 'spStatus', txt);
+  }
+
+  function applySpotify(sp){
+    if (!sp) return;
+    curSp.status = sp.status || 'NO MUSIC';
+    curSp.playing = (curSp.status.indexOf('PLAYING') >= 0);
+    curSp.shuffle = !!sp.shuffle;
+    curSp.repeat = sp.repeat || 'NONE';
+
+    setStatusLine(curSp.status);
+    setText(els.spTitle, 'spTitle', sp.title || 'Nothing playing');
+    setText(els.spArtist, 'spArtist', sp.artist || '');
+    setPlayVisual(curSp.playing);
+    setShuffleVisual(curSp.shuffle);
+    setRepeatVisual(curSp.repeat);
+
+    var art = sp.art || '';
+    if (cache.spArt !== art) {
+      cache.spArt = art;
+      if (art) {
+        els.artImg.src = art;
+        els.artImg.style.display = 'block';
+        els.artBlank.style.display = 'none';
+      } else {
+        els.artImg.style.display = 'none';
+        els.artBlank.style.display = 'block';
+      }
+    }
+  }
+
+  window.pcdApplySpotify = applySpotify;
+
+  window.pcdApplyState = function(s){
+    if (!s) return;
+    applyTheme(s.theme);
+    setText(els.metaLine, 'meta', s.meta || 'USB CONNECTED');
+
+    var showSp = !!s.showSp;
+    if (cache.showSp !== showSp) {
+      cache.showSp = showSp;
+      if (showSp) {
+        els.row1.style.height = '23%';
+        els.row2.style.height = '22%';
+        els.row3.style.height = '21%';
+        els.rowSpotify.style.display = '';
+      } else {
+        els.row1.style.height = '31%';
+        els.row2.style.height = '28%';
+        els.row3.style.height = '28%';
+        els.rowSpotify.style.display = 'none';
+      }
+    }
+
+    var trk = (s.theme && s.theme.track) ? s.theme.track : '#292929';
+    var baseG = (s.theme && s.theme.gauge) ? s.theme.gauge : '#FFFFFF';
+
+    setText(els.cpuName, 'cpuName', s.cpuName || 'Processor');
+    setText(els.gpuName, 'gpuName', s.gpuName || 'Graphics');
+    setText(els.cpuVal, 'cpuVal', s.cpuTxt + '% \u00A0|\u00A0 ' + s.cpuTempDisp);
+    setText(els.gpuVal, 'gpuVal', s.gpuTxt + '% \u00A0|\u00A0 ' + s.gpuTempDisp);
+    setText(els.ramVal, 'ramVal', s.ramTxt + '%');
+    setText(els.ramSub, 'ramSub', s.ramUsed + ' / ' + s.ramTotal + ' GB');
+    setText(els.diskVal, 'diskVal', s.diskTxt + '%');
+    setText(els.netDl, 'netDl', s.dl + ' MB/s');
+    setText(els.netUl, 'netUl', s.ul + ' MB/s');
+    setText(els.uptimeTxt, 'uptime', 'Uptime: ' + s.uptime);
+    setText(els.cpuTVal, 'cpuTVal', s.cpuTempDisp);
+    setText(els.gpuTVal, 'gpuTVal', s.gpuTempDisp);
+
+    setGauge('cpu', s.cpu, s.cpuCol || baseG, trk, Math.round(s.cpu) + '%');
+    setGauge('gpu', s.gpu, s.gpuCol || baseG, trk, Math.round(s.gpu) + '%');
+    setGauge('ram', s.ram, baseG, trk, Math.round(s.ram) + '%');
+    setGauge('disk', s.disk, baseG, trk, Math.round(s.disk) + '%');
+    setGauge('cpuT', s.cpuTempArc, s.cpuTCol || baseG, trk, s.cpuTempGauge);
+    setGauge('gpuT', s.gpuTempArc, s.gpuTCol || baseG, trk, s.gpuTempGauge);
+
+    setDog(els.cpuDogCell, els.cpuDogImg, 'cpuMood', s.cpuMood || '');
+    setDog(els.gpuDogCell, els.gpuDogImg, 'gpuMood', s.gpuMood || '');
+
+    if (showSp && s.sp) applySpotify(s.sp);
+  };
+
+  function pulseBtn(el){
+    var c = el.className;
+    if (c.indexOf('pressed') < 0) el.className = c + ' pressed';
+    setTimeout(function(){
+      el.className = el.className.replace(/\s*pressed/g, '');
+    }, 140);
+  }
+
+  function optimisticUpdate(cmd){
+    if (cmd === 'play') {
+      curSp.playing = !curSp.playing;
+      curSp.status = curSp.playing ? 'PLAYING' : 'PAUSED';
+      setPlayVisual(curSp.playing);
+      setStatusLine(curSp.status);
+    } else if (cmd === 'shuffle') {
+      curSp.shuffle = !curSp.shuffle;
+      setShuffleVisual(curSp.shuffle);
+    } else if (cmd === 'repeat') {
+      if (curSp.repeat === 'NONE') curSp.repeat = 'LIST';
+      else if (curSp.repeat === 'LIST') curSp.repeat = 'TRACK';
+      else curSp.repeat = 'NONE';
+      setRepeatVisual(curSp.repeat);
+    }
+  }
+
+  function sendCmd(cmd){
+    if (window.PCD && typeof window.PCD.cmd === 'function') {
+      window.PCD.cmd(cmd);
+    } else {
+      window.location.href = 'pcd://' + cmd;
+    }
+  }
+
+  var lastTouchAt = 0;
+  function bindButton(el){
+    var cmd = el.getAttribute('data-cmd');
+    el.ontouchstart = function(e){
+      if (e && e.preventDefault) e.preventDefault();
+      lastTouchAt = (new Date()).getTime();
+      pulseBtn(el);
+      optimisticUpdate(cmd);
+      sendCmd(cmd);
+      return false;
+    };
+    el.onclick = function(e){
+      if (e && e.preventDefault) e.preventDefault();
+      if (((new Date()).getTime() - lastTouchAt) < 700) return false;
+      pulseBtn(el);
+      optimisticUpdate(cmd);
+      sendCmd(cmd);
+      return false;
+    };
+  }
+
+  bindButton(els.btnShuffle);
+  bindButton(els.btnPrev);
+  bindButton(els.btnPlay);
+  bindButton(els.btnNext);
+  bindButton(els.btnRepeat);
+})();
+</script>
+</body>
+</html>

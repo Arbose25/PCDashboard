@@ -171,10 +171,12 @@ jobs:
             If you are using Spotify, you can also see what track is playing and control tracks directly from the system monitor itself.
 
             ### What's Improved in v1.0.1
+            - **Zero-lag Android dashboard (legacy & modern)** — replaced full WebView `file://` reloads and 1-second SD-card polling with a bundled static dashboard updated in place via a live full-duplex USB socket (`NoDelay` TCP over ADB). Eliminates per-tick `adb.exe` spawns, DOM teardowns, and flash reads; album art stays cached in RAM and Baobao PNGs are loaded once from APK assets.
+            - **Instant Spotify controls** — eliminated Chromium 30's 300ms tap delay and navigation overhead via direct `touchstart` + `JavascriptInterface`, added instant optimistic visual feedback (play/pause, shuffle, repeat, pressed state), and answered Spotify commands immediately over the socket (`~65–160ms` confirmed round-trip) without re-running hardware sensors.
             - **Faster, smoother desktop app** — moved ADB, device-info, and startup checks off the UI thread so the installed build responds instantaneously without micro-freezes.
             - **Optimized animations & rendering** — cached rounded-button canvas items and reduced curve overhead for noticeably smoother hover fades, toggles, and sidebar sliding.
-            - **Fixed Baobao on Android 4.4 (legacy)** — Baobao monochrome illustrations are now optimized (2.3 KB each) and embedded inline as base64 data URIs so expressions always switch immediately with zero stale cache or extra ADB pushes.
-            - **Fixed black screen / "Waiting for PcDashboard" flashes** — dashboard HTML is now pushed atomically (`index.tmp.html` → `mv -f`), redundant WebView cache clears were removed, and the viewer uses a 4-check grace window before showing the waiting screen.
+            - **Fixed Baobao on Android 4.4 (legacy)** — Baobao monochrome illustrations are quantized (2.3 KB each) and switch instantaneously with zero stale cache or extra ADB pushes.
+            - **Fixed black screen / "Waiting for PcDashboard" flashes** — live socket mode keeps the dashboard resident with no reloads; legacy fallback keeps atomic `index.tmp.html` → `mv -f` transfers and a 4-check grace window.
 
             ### Downloads
             - **`PcDashboard_v1.0.1-Setup-Windows-x64.exe`** — Windows installer *(recommended; includes optional "Start with Windows")*
