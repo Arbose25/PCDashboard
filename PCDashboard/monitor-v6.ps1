@@ -275,8 +275,12 @@ namespace PCDashboard {
         private readonly int _port;
         private readonly ConcurrentQueue<string> _queue = new ConcurrentQueue<string>();
         private readonly AutoResetEvent _signal = new AutoResetEvent(false);
+        private readonly object _writeLock = new object();
+        private readonly UTF8Encoding _utf8NoBom = new UTF8Encoding(false);
         private volatile bool _running;
+        private volatile bool _isV2;
         private TcpClient _tcp;
+        private StreamWriter _writer;
         private Thread _worker;
 
         public AdbCommandClient(int port) {
@@ -294,26 +298,64 @@ namespace PCDashboard {
             }
         }
 
+        public bool IsV2Client {
+            get {
+                return IsConnected && _isV2;
+            }
+        }
+
+        public bool SendLine(string line) {
+            if (line == null) return false;
+            lock (_writeLock) {
+                StreamWriter w = _writer;
+                if (w == null) return false;
+                try {
+                    w.Write(line);
+                    w.Write('\n');
+                    w.Flush();
+                    return true;
+                } catch {
+                    TcpClient c = _tcp;
+                    if (c != null) {
+                        try { c.Close(); } catch { }
+                    }
+                    _writer = null;
+                    _isV2 = false;
+                    return false;
+                }
+            }
+        }
+
         private void RunLoop() {
             while (_running) {
                 TcpClient client = null;
                 try {
                     client = new TcpClient();
+                    client.NoDelay = true;
                     IAsyncResult ar = client.BeginConnect("127.0.0.1", _port, null, null);
-                    if (!ar.AsyncWaitHandle.WaitOne(1000)) {
+                    if (!ar.AsyncWaitHandle.WaitOne(800)) {
                         client.Close();
-                        SleepQuiet(2000);
+                        SleepQuiet(500);
                         continue;
                     }
                     client.EndConnect(ar);
                     _tcp = client;
                     using (NetworkStream ns = client.GetStream())
-                    using (StreamReader reader = new StreamReader(ns, Encoding.UTF8)) {
+                    using (StreamReader reader = new StreamReader(ns, _utf8NoBom))
+                    using (StreamWriter writer = new StreamWriter(ns, _utf8NoBom)) {
+                        lock (_writeLock) {
+                            _writer = writer;
+                            _isV2 = false;
+                        }
                         while (_running) {
                             string line = reader.ReadLine();
                             if (line == null) break;
                             string cmd = line.Trim().ToLowerInvariant();
-                            if (cmd.Length > 0) {
+                            if (cmd == "hello v2") {
+                                _isV2 = true;
+                                _queue.Enqueue("__hello__");
+                                _signal.Set();
+                            } else if (cmd.Length > 0) {
                                 _queue.Enqueue(cmd);
                                 _signal.Set();
                             }
@@ -322,12 +364,16 @@ namespace PCDashboard {
                 } catch {
                     // Viewer not open or USB briefly paused; retry quietly.
                 } finally {
+                    lock (_writeLock) {
+                        _writer = null;
+                        _isV2 = false;
+                    }
                     _tcp = null;
                     if (client != null) {
                         try { client.Close(); } catch { }
                     }
                 }
-                SleepQuiet(2000);
+                SleepQuiet(500);
             }
         }
 
@@ -341,7 +387,7 @@ namespace PCDashboard {
 
         public bool WaitForCommand(int timeoutMs, WaitHandle extraWake) {
             if (!_queue.IsEmpty) return true;
-            int waitMs = Math.Max(50, timeoutMs);
+            int waitMs = Math.Max(20, timeoutMs);
             if (extraWake == null) return _signal.WaitOne(waitMs);
             int hit = WaitHandle.WaitAny(new WaitHandle[] { _signal, extraWake }, waitMs);
             return hit == 0;
@@ -357,6 +403,10 @@ namespace PCDashboard {
 
         public void Dispose() {
             _running = false;
+            lock (_writeLock) {
+                _writer = null;
+                _isV2 = false;
+            }
             TcpClient c = _tcp;
             if (c != null) {
                 try { c.Close(); } catch { }
@@ -539,17 +589,60 @@ foreach ($pair in @(
     catch {}
 }
 
-function Get-BaobaoCell($theme, [double]$tempC, [bool]$valid) {
+function Get-BaobaoMood($theme, [double]$tempC, [bool]$valid) {
     if (-not [bool]$theme.dynamic_temp -or -not [bool]$script:appSettings.baobao_enabled) { return "" }
-    $mood = "fine"
     if ($valid) {
-        if ($tempC -ge [double]$script:appSettings.temp_hot_c) { $mood = "sad" }
-        elseif ($tempC -ge [double]$script:appSettings.temp_warm_c) { $mood = "fine" }
-        else { $mood = "happy" }
+        if ($tempC -ge [double]$script:appSettings.temp_hot_c) { return "sad" }
+        elseif ($tempC -ge [double]$script:appSettings.temp_warm_c) { return "fine" }
+        else { return "happy" }
     }
+    return "fine"
+}
+
+function Get-BaobaoCell($theme, [double]$tempC, [bool]$valid) {
+    $mood = Get-BaobaoMood $theme $tempC $valid
+    if ([string]::IsNullOrEmpty($mood)) { return "" }
     if (-not $script:baobaoDataUris.ContainsKey($mood)) { return "" }
     $uri = $script:baobaoDataUris[$mood]
     return "<td class=`"dog-cell`"><img class=`"dog-img`" src=`"$uri`" alt=`"`"></td>"
+}
+
+function Push-ArtworkIfNeeded($spotifyData, [bool]$force = $false) {
+    if ($null -eq $spotifyData -or -not $spotifyData.artwork_name) { return $false }
+    if (-not ($force -or $spotifyData.artwork_updated -or -not $script:artPushedToDevice)) { return $true }
+    $localArtPath = Join-Path $folder $spotifyData.artwork_name
+    if (-not (Test-Path $localArtPath)) { return $false }
+    $remoteArtPath = "$remoteDir/" + $spotifyData.artwork_name
+    if (Invoke-AdbQuiet "-s `"$device`" push `"$localArtPath`" `"$remoteArtPath`"" 10000) {
+        $script:artPushedToDevice = $true
+        if ($script:prevDeviceArtName -and $script:prevDeviceArtName -ne $spotifyData.artwork_name) {
+            $null = Invoke-AdbQuiet "-s `"$device`" shell rm -f $remoteDir/$script:prevDeviceArtName" 5000
+            $script:prevDeviceArtName = $null
+        }
+        return $true
+    }
+    return $false
+}
+
+function Send-SpotifyFastUpdate([bool]$allowArtPush = $true) {
+    $sp = Get-SpotifyStatus
+    $artForUi = if ($sp.artwork_name -and ($script:artPushedToDevice -and -not $sp.artwork_updated)) { [string]$sp.artwork_name } else { "" }
+    $spPayload = @{
+        status = [string]$sp.status
+        title = [string]$sp.title
+        artist = [string]$sp.artist
+        shuffle = [bool]$sp.shuffle
+        repeat = [string]$sp.repeat
+        art = $artForUi
+    }
+    $null = $script:cmdClient.SendLine("SPOTIFY " + $script:jsonSerializer.Serialize($spPayload))
+    if ($allowArtPush -and $sp.artwork_name -and ($sp.artwork_updated -or -not $script:artPushedToDevice)) {
+        if (Push-ArtworkIfNeeded $sp $false) {
+            $spPayload.art = [string]$sp.artwork_name
+            $null = $script:cmdClient.SendLine("SPOTIFY " + $script:jsonSerializer.Serialize($spPayload))
+        }
+    }
+    return $sp
 }
 
 Update-SettingsIfChanged
@@ -1037,6 +1130,8 @@ $netStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 $cycleStopwatch = New-Object System.Diagnostics.Stopwatch
 $cycleCount = 0
 $lastGpuValue = 0
+$lastStateJson = $null
+$degChar = [string][char]0x00B0
 
 try {
     while ($true) {
@@ -1318,31 +1413,72 @@ $spotifyRowHTML
 "@
 
         # --------------------------------------
-        # ATOMIC WRITE (NO BOM) & LOW-OVERHEAD USB TRANSFER
-        # Push artwork BEFORE index.html so the tablet never sees a missing image.
+        # SEND STATE: FAST FULL-DUPLEX SOCKET (V2) OR ATOMIC HTML FALLBACK
         # --------------------------------------
 
-        if ($spotifyData.artwork_name -and ($spotifyData.artwork_updated -or -not $artPushedToDevice)) {
-            $localArtPath = Join-Path $folder $spotifyData.artwork_name
-            if (Test-Path $localArtPath) {
-                $remoteArtPath = "$remoteDir/" + $spotifyData.artwork_name
-                if (Invoke-AdbQuiet "-s `"$device`" push `"$localArtPath`" `"$remoteArtPath`"" 10000) {
-                    $artPushedToDevice = $true
-                    if ($prevDeviceArtName -and $prevDeviceArtName -ne $spotifyData.artwork_name) {
-                        $null = Invoke-AdbQuiet "-s `"$device`" shell rm -f $remoteDir/$prevDeviceArtName" 5000
-                        $prevDeviceArtName = $null
-                    }
+        $cpuMood = Get-BaobaoMood $theme $cpuTempNumber $cpuTempValid
+        $gpuMood = Get-BaobaoMood $theme $gpuTempNumber $gpuTempValid
+        $cpuTempGaugePlain = if ($cpuTempValid) { $cpuTempShown.ToString($invCulture) + $degChar } else { "N/A" }
+        $gpuTempGaugePlain = if ($gpuTempValid) { $gpuTempShown.ToString($invCulture) + $degChar } else { "N/A" }
+        $cpuTempDispPlain = if ($cpuTempValid) { $cpuTempGaugePlain + $tempUnit } else { "N/A" }
+        $gpuTempDispPlain = if ($gpuTempValid) { $gpuTempGaugePlain + $tempUnit } else { "N/A" }
+
+        $useLiveSocket = ($null -ne $cmdClient -and $cmdClient.IsV2Client)
+        if ($useLiveSocket) {
+            if ($showSpotify -and $spotifyData.artwork_name -and ($spotifyData.artwork_updated -or -not $artPushedToDevice)) {
+                $null = Push-ArtworkIfNeeded $spotifyData $false
+            }
+            $stateObj = @{
+                theme = @{
+                    bg = $tBg; card = $tCard; border = $tBorder; text = $tText; sub = $tSub; muted = $tMuted
+                    ctrl_bg = $tCtrlBg; ctrl_active_bg = $tCtrlActBg; ctrl_active_border = $tCtrlActBorder
+                    art_bg = $tArtBg; gauge = $tAccent; track = $trackColor
+                }
+                meta = "USB CONNECTED  |  $date  $time"
+                showSp = $showSpotify
+                cpuName = $processorName
+                gpuName = $gpuName
+                cpu = $cpu; cpuTxt = $cpuText; cpuCol = $cpuUsageArcColor
+                cpuTempDisp = $cpuTempDispPlain
+                cpuTempArc = if ($cpuTempValid) { $cpuTempNumber } else { 0 }
+                cpuTempGauge = $cpuTempGaugePlain
+                cpuTCol = $cpuTempArcColor
+                cpuMood = $cpuMood
+                gpu = $gpu; gpuTxt = $gpuText; gpuCol = $gpuUsageArcColor
+                gpuTempDisp = $gpuTempDispPlain
+                gpuTempArc = if ($gpuTempValid) { $gpuTempNumber } else { 0 }
+                gpuTempGauge = $gpuTempGaugePlain
+                gpuTCol = $gpuTempArcColor
+                gpuMood = $gpuMood
+                ram = $ramPercent; ramTxt = $ramText; ramUsed = $usedRamText; ramTotal = $totalRamText
+                disk = $disk; diskTxt = $diskText
+                dl = $dlText; ul = $ulText; uptime = $uptimeText
+            }
+            if ($showSpotify) {
+                $stateObj.sp = @{
+                    status = $spotifyStatus
+                    title = $spotifyTitle
+                    artist = $spotifyArtist
+                    shuffle = [bool]$spotifyData.shuffle
+                    repeat = [string]$spotifyData.repeat
+                    art = if ($spotifyData.artwork_name) { [string]$spotifyData.artwork_name } else { "" }
                 }
             }
+            $lastStateJson = $jsonSerializer.Serialize($stateObj)
+            $useLiveSocket = $cmdClient.SendLine("STATE " + $lastStateJson)
         }
 
-        # Write HTML locally (atomic, no BOM) and push atomically to Android via temp file + mv
-        # so the viewer never reads a truncated/empty index.html mid-transfer.
-        [System.IO.File]::WriteAllText($tempFile, $html, $utf8NoBom)
-        Move-Item -Path $tempFile -Destination $htmlFile -Force
-        $remoteTmp = "$remoteDir/index.tmp.html"
-        if (Invoke-AdbQuiet "-s `"$device`" push `"$htmlFile`" `"$remoteTmp`"" 8000) {
-            $null = Invoke-AdbQuiet "-s `"$device`" shell mv -f `"$remoteTmp`" `"$remoteDir/index.html`"" 5000
+        if (-not $useLiveSocket) {
+            if ($showSpotify -and $spotifyData.artwork_name -and ($spotifyData.artwork_updated -or -not $artPushedToDevice)) {
+                $null = Push-ArtworkIfNeeded $spotifyData $false
+            }
+            # Fallback for older APKs without live v2 socket support: atomic write + push + mv.
+            [System.IO.File]::WriteAllText($tempFile, $html, $utf8NoBom)
+            Move-Item -Path $tempFile -Destination $htmlFile -Force
+            $remoteTmp = "$remoteDir/index.tmp.html"
+            if (Invoke-AdbQuiet "-s `"$device`" push `"$htmlFile`" `"$remoteTmp`"" 8000) {
+                $null = Invoke-AdbQuiet "-s `"$device`" shell mv -f `"$remoteTmp`" `"$remoteDir/index.html`"" 5000
+            }
         }
 
         if ($cycleCount -eq 1 -or ($cycleCount % 12) -eq 0) {
@@ -1350,31 +1486,87 @@ $spotifyRowHTML
         }
 
         $elapsedMs = $cycleStopwatch.ElapsedMilliseconds
-        $sleepMs = [math]::Max(250, [int]($pollIntervalMs - $elapsedMs))
+        $waitBudgetMs = [math]::Max(200, [int]($pollIntervalMs - $elapsedMs))
 
         # Wait on command or settings-refresh event (0% CPU) for instant response.
+        # In live v2 mode, Spotify commands are answered immediately over the socket
+        # without re-running hardware sensors or spawning adb.exe!
         if ($null -ne $cmdClient) {
-            if ($cmdClient.WaitForCommand($sleepMs, $refreshEvent)) {
-                $handledAny = $false
+            $waitTimer = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($true) {
+                $remainingMs = [int]($waitBudgetMs - $waitTimer.ElapsedMilliseconds)
+                if ($remainingMs -le 0) { break }
+                $gotCmd = $cmdClient.WaitForCommand($remainingMs, $refreshEvent)
+                if (-not $gotCmd) {
+                    if (-not $cmdClient.IsConnected) {
+                        $adbForwardActive = Invoke-AdbQuiet "-s `"$device`" forward tcp:$cmdPort localabstract:$cmdSocketName" 4000
+                    }
+                    # Settings refresh event or timeout -> start next full cycle.
+                    break
+                }
+
                 $pendingCmd = $null
+                $didHello = $false
+                $didTrackSkip = $false
+                $didSpotifyCmd = $false
+                $legacyBreak = $false
+                $prevKeyBeforeSkip = $script:lastTrackKey
+
                 while ($cmdClient.TryDequeue([ref]$pendingCmd)) {
-                    if (Invoke-SpotifyControl $pendingCmd) {
-                        $handledAny = $true
+                    if ($pendingCmd -eq "__hello__") {
+                        $didHello = $true
+                    }
+                    elseif (Invoke-SpotifyControl $pendingCmd) {
+                        $didSpotifyCmd = $true
+                        if ($pendingCmd -eq "next" -or $pendingCmd -eq "prev") {
+                            $didTrackSkip = $true
+                        }
                     }
                 }
-                if ($handledAny) {
-                    Start-Sleep -Milliseconds 250
+
+                if ($didHello -and $cmdClient.IsV2Client) {
+                    $artPushedToDevice = $false
+                    if ($lastStateJson) {
+                        if ($showSpotify -and $spotifyData.artwork_name) {
+                            $null = Push-ArtworkIfNeeded $spotifyData $true
+                        }
+                        $null = $cmdClient.SendLine("STATE " + $lastStateJson)
+                    }
+                    else {
+                        break
+                    }
                 }
+
+                if ($didSpotifyCmd) {
+                    if ($cmdClient.IsV2Client) {
+                        if ($didTrackSkip) {
+                            Start-Sleep -Milliseconds 160
+                            $null = Send-SpotifyFastUpdate $true
+                            if ($script:lastTrackKey -eq $prevKeyBeforeSkip) {
+                                Start-Sleep -Milliseconds 280
+                                $null = Send-SpotifyFastUpdate $true
+                            }
+                        }
+                        else {
+                            Start-Sleep -Milliseconds 65
+                            $null = Send-SpotifyFastUpdate $false
+                        }
+                    }
+                    else {
+                        Start-Sleep -Milliseconds 220
+                        $legacyBreak = $true
+                    }
+                }
+
+                if ($legacyBreak) { break }
             }
-            elseif (-not $cmdClient.IsConnected -and ($cycleCount % 6) -eq 0) {
-                $adbForwardActive = Invoke-AdbQuiet "-s `"$device`" forward tcp:$cmdPort localabstract:$cmdSocketName" 4000
-            }
+            $waitTimer.Stop()
         }
         elseif ($null -ne $refreshEvent) {
-            $null = $refreshEvent.WaitOne($sleepMs)
+            $null = $refreshEvent.WaitOne($waitBudgetMs)
         }
         else {
-            Start-Sleep -Milliseconds $sleepMs
+            Start-Sleep -Milliseconds $waitBudgetMs
         }
     }
 }
