@@ -33,12 +33,12 @@ Neither viewer APK requests **any** runtime permissions (no storage, media, phon
 ## 2. Windows Setup
 
 ### Installer (recommended)
-1. Download and run `PcDashboard_v1.0.0-Setup-Windows-x64.exe` from the [Releases](https://github.com/Arbose25/PCDashboard/releases) page.
+1. Download and run `PcDashboard_v1.0.1-Setup-Windows-x64.exe` from the [Releases](https://github.com/Arbose25/PCDashboard/releases) page.
 2. Optionally check **Start PcDashboard when Windows starts** during installation (can also be toggled anytime in **Settings**).
 3. Launch **PcDashboard** and approve the administrator prompt so LibreHardwareMonitor can read hardware sensors.
 
 ### Portable
-1. Extract `PcDashboard_v1.0.0-Portable-Windows-x64.zip` into a regular folder (e.g., `C:\PcDashboard`).
+1. Extract `PcDashboard_v1.0.1-Portable-Windows-x64.zip` into a regular folder (e.g., `C:\PcDashboard`).
 2. Keep all files and subfolders together.
 3. Run `PCDashboard.exe`. *(Note: the "Start with Windows" toggle is available in the installed edition only — portable build not supported.)*
 

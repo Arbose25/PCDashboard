@@ -22,7 +22,7 @@ from tkinter import colorchooser, messagebox, ttk
 
 APP_NAME = "PcDashboard"
 APP_SUBTITLE = "System Monitoring Companion"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 REPO_URL = "https://github.com/Arbose25/PCDashboard"
 RELEASES_URL = REPO_URL + "/releases"
 TRAY_TOOLTIP = "PcDashboard \u2014 System Monitor"
@@ -150,7 +150,7 @@ def _round_rect_points(x1: float, y1: float, x2: float, y2: float, r: float) -> 
 
 def _draw_rounded_rect(canvas: tk.Canvas, x1, y1, x2, y2, r, **kwargs):
     pts = _round_rect_points(x1, y1, x2, y2, r)
-    return canvas.create_polygon(pts, smooth=True, splinesteps=16, **kwargs)
+    return canvas.create_polygon(pts, smooth=True, splinesteps=8, **kwargs)
 
 
 def _draw_pill(canvas: tk.Canvas, x1, y1, x2, y2, fill: str, outline: str = "", width: int = 1):
@@ -595,17 +595,23 @@ class RoundedCard(tk.Canvas):
         super().__init__(parent, bg=bg_parent, highlightthickness=0, bd=0, **kwargs)
         self.inner = tk.Frame(self, bg=fill)
         self._win_id = self.create_window(pad, pad, anchor="nw", window=self.inner)
+        self._last_size = (0, 0)
+        self._last_req_h = 0
         self.inner.bind("<Configure>", self._sync_height)
         self.bind("<Configure>", self._redraw)
 
     def _sync_height(self, _e=None) -> None:
         req_h = self.inner.winfo_reqheight() + self._pad * 2 + 5
-        if abs(int(self.winfo_height()) - req_h) > 1 or int(self["height"]) != req_h:
+        if req_h != self._last_req_h:
+            self._last_req_h = req_h
             self.configure(height=req_h)
 
     def _redraw(self, _e=None) -> None:
         w = max(40, self.winfo_width())
         h = max(30, self.winfo_height())
+        if (w, h) == self._last_size:
+            return
+        self._last_size = (w, h)
         self.delete("bg")
         _draw_rounded_rect(self, 2, 4, w - 2, h - 1, self._radius, fill=self._shadow, outline="", tags="bg")
         _draw_rounded_rect(self, 1, 1, w - 3, h - 4, self._radius, fill=self._fill, outline=self._border, width=1, tags="bg")
@@ -654,6 +660,10 @@ class RoundedButton(tk.Canvas):
         self._anim_job = None
         self._pressed = False
         self._shadow = _blend_hex(bg_parent, "#000000", 0.16 if _is_light_hex(bg_parent) else 0.78)
+        self._shadow_id = None
+        self._face_id = None
+        self._text_id = None
+        self._last_geom = (0, 0, False)
 
         init_w = width if width else max(76, len(text) * 8 + 30)
         super().__init__(
@@ -685,16 +695,39 @@ class RoundedButton(tk.Canvas):
 
         def step():
             diff = target - self._hover_t
-            if abs(diff) < 0.03:
+            if abs(diff) < 0.04:
                 self._hover_t = target
-                self._draw()
+                self._apply_colors()
                 self._anim_job = None
                 return
-            self._hover_t += diff * 0.20
-            self._draw()
-            self._anim_job = self.after(16, step)
+            self._hover_t += diff * 0.24
+            self._apply_colors()
+            self._anim_job = self.after(18, step)
 
         step()
+
+    def _compute_colors(self) -> tuple[str, str, str]:
+        if self._state == "disabled":
+            fill = _blend_hex(self._bg_parent, self._base_fill, 0.30)
+            fg = _blend_hex(self._bg_parent, self._fg, 0.42)
+            outline = _blend_hex(self._bg_parent, self._border, 0.5) if self._border else ""
+        else:
+            fill = _blend_hex(self._base_fill, self._hover_fill, self._hover_t)
+            fg = self._fg
+            outline = (
+                _blend_hex(self._border, self._hover_border, self._hover_t)
+                if self._border
+                else ""
+            )
+        return fill, fg, outline
+
+    def _apply_colors(self) -> None:
+        if self._face_id is None or self._text_id is None:
+            self._draw()
+            return
+        fill, fg, outline = self._compute_colors()
+        self.itemconfigure(self._face_id, fill=fill, outline=outline)
+        self.itemconfigure(self._text_id, fill=fg)
 
     def _on_enter(self, _e) -> None:
         if self._state == "normal":
@@ -721,31 +754,32 @@ class RoundedButton(tk.Canvas):
     def _draw(self, _e=None) -> None:
         w = max(24, self.winfo_width())
         h = max(24, self.winfo_height())
-        self.delete("all")
         dy = 1 if self._pressed else 0
-        if self._state == "disabled":
-            fill = _blend_hex(self._bg_parent, self._base_fill, 0.30)
-            fg = _blend_hex(self._bg_parent, self._fg, 0.42)
-            outline = _blend_hex(self._bg_parent, self._border, 0.5) if self._border else ""
-        else:
-            fill = _blend_hex(self._base_fill, self._hover_fill, self._hover_t)
-            fg = self._fg
-            outline = (
-                _blend_hex(self._border, self._hover_border, self._hover_t)
-                if self._border
-                else ""
-            )
+        geom = (w, h, self._pressed and self._state == "normal")
+        fill, fg, outline = self._compute_colors()
+        if geom == self._last_geom and self._face_id is not None and self._text_id is not None:
+            if self._shadow_id is not None:
+                self.itemconfigure(
+                    self._shadow_id,
+                    state="normal" if (not self._pressed and self._state == "normal") else "hidden",
+                )
+            self.itemconfigure(self._face_id, fill=fill, outline=outline)
+            self.itemconfigure(self._text_id, fill=fg)
+            return
 
-        if not self._pressed and self._state == "normal":
-            _draw_rounded_rect(self, 2, 3, w - 2, h - 1, self._radius, fill=self._shadow, outline="")
-        _draw_rounded_rect(
+        self._last_geom = geom
+        self.delete("all")
+        self._shadow_id = _draw_rounded_rect(self, 2, 3, w - 2, h - 1, self._radius, fill=self._shadow, outline="")
+        if self._pressed or self._state != "normal":
+            self.itemconfigure(self._shadow_id, state="hidden")
+        self._face_id = _draw_rounded_rect(
             self, 1, 1 + dy, w - 2, h - 3 + dy, self._radius,
             fill=fill, outline=outline, width=1 if outline else 0,
         )
         if self._align == "w":
-            self.create_text(14, (h - 2) / 2 + dy, text=self._text, fill=fg, font=self._font, anchor="w")
+            self._text_id = self.create_text(14, (h - 2) / 2 + dy, text=self._text, fill=fg, font=self._font, anchor="w")
         else:
-            self.create_text(w / 2, (h - 2) / 2 + dy, text=self._text, fill=fg, font=self._font, anchor="center")
+            self._text_id = self.create_text(w / 2, (h - 2) / 2 + dy, text=self._text, fill=fg, font=self._font, anchor="center")
 
 
 class ToggleSwitch(tk.Canvas):
@@ -1324,7 +1358,7 @@ class DashboardApp:
         self.themes = load_themes()
         self.settings = load_settings(self.themes)
         self.installed = is_installed_build()
-        self.startup_enabled = get_startup_task_enabled() if self.installed else False
+        self.startup_enabled = False
 
         self.adb = ROOT / "platform-tools" / "adb.exe"
         self.monitor_script = ROOT / "monitor-v6.ps1"
@@ -1354,6 +1388,7 @@ class DashboardApp:
         self._device_model_cache: dict[str, str] = {}
         self._device_display_to_serial: dict[str, str] = {}
         self._adb_server_started = False
+        self._refresh_in_flight = False
 
         self.status_vars = {
             "lhm": tk.StringVar(value="Not started"),
@@ -1394,8 +1429,10 @@ class DashboardApp:
         self.root.bind("<Unmap>", self._on_unmap)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         atexit.register(lambda: self.stop_processes(kill_adb=True))
-        self.refresh_devices()
-        self.root.after(200, self._process_events)
+        if self.installed:
+            threading.Thread(target=self._check_startup_async, daemon=True).start()
+        self.root.after(150, self._process_events)
+        self.root.after(100, self.refresh_devices)
         self.root.after(10000, self._scheduled_device_refresh)
 
         if autostart_launch and self.settings["start_minimized_on_autostart"] and self._tray_available:
@@ -2106,7 +2143,7 @@ class DashboardApp:
             dev_label = f"{self._format_device_label(self.selected_device)}  (Android {ver}, API {api})"
         tk.Label(dr, text=dev_label, bg=t["card"], fg=t["text"], font=("Segoe UI", 9)).pack(side="left", fill="x", expand=True)
         RoundedButton(
-            dr, text="Refresh", command=lambda: (self.refresh_devices(), self._show_page("install_apk")),
+            dr, text="Refresh", command=self.refresh_devices,
             bg_parent=t["card"], fill=t["ctrl_bg"], hover_fill=self._hover_fill_for(t["ctrl_bg"], t),
             fg=t["text"], border=t["border"], hover_border=t["accent"],
             radius=9, width=84, height=30, font=("Segoe UI", 9),
@@ -2227,11 +2264,24 @@ class DashboardApp:
             self.settings["known_devices"].append(device)
             save_settings(self.settings)
 
+    def _check_startup_async(self) -> None:
+        enabled = get_startup_task_enabled()
+        self.post("startup_state", "1" if enabled else "0")
+
+    def _post_popup_with_info(self, device: str) -> None:
+        self._query_device_info(device)
+        self._get_device_model(device)
+        self.post("new_device", device)
+
     def _show_install_apk_popup(self, device: str) -> None:
         if self._exiting or not device or device in self._prompted_devices:
             return
+        if device not in self._device_info_cache:
+            # Query device API/model off the UI thread first so the popup never stalls Tk.
+            threading.Thread(target=self._post_popup_with_info, args=(device,), daemon=True).start()
+            return
         self._prompted_devices.add(device)
-        api, ver = self._query_device_info(device)
+        api, ver = self._device_info_cache[device]
         recommended = "modern" if api >= 23 else "legacy"
         t = self._pc_theme()
 
@@ -2570,6 +2620,18 @@ class DashboardApp:
                         messagebox.showerror(APP_NAME, detail)
                     if self._current_page == "install_apk":
                         self._show_page("install_apk")
+                elif kind == "startup_state":
+                    self.startup_enabled = (message == "1")
+                    if self._current_page == "settings" and hasattr(self, "startup_switch"):
+                        try:
+                            self.startup_switch.set(self.startup_enabled, animate=False)
+                        except Exception:
+                            pass
+                elif kind == "devices_result":
+                    self._refresh_in_flight = False
+                    self._apply_devices_result(message)
+                elif kind == "open_android_err":
+                    messagebox.showerror(APP_NAME, message)
                 elif kind == "new_device":
                     self._show_install_apk_popup(message)
                 elif kind == "tray":
@@ -2614,6 +2676,12 @@ class DashboardApp:
                 self.device_combo["values"] = []
             self.message_var.set("ADB platform-tools were not found in the application folder.")
             return
+        if self._refresh_in_flight:
+            return
+        self._refresh_in_flight = True
+        threading.Thread(target=self._refresh_devices_worker, daemon=True).start()
+
+    def _refresh_devices_worker(self) -> None:
         try:
             if not self._adb_server_started:
                 run_capture([str(self.adb), "start-server"])
@@ -2632,43 +2700,58 @@ class DashboardApp:
                     unauthorized = True
             for d in devices:
                 self._get_device_model(d)
-            self.devices_list = devices
-            disp_values = [self._format_device_label(d) for d in devices]
-            if self.device_combo and self.device_combo.winfo_exists():
-                self.device_combo["values"] = disp_values
-            if devices:
-                chosen = self.selected_device if self.selected_device in devices else devices[0]
-                self.selected_device = chosen
-                if self.device_combo and self.device_combo.winfo_exists():
-                    self.device_combo.set(self._format_device_label(chosen))
-                self.status_vars["adb"].set(f"{len(devices)} device(s) ready")
-                self._set_dot("adb", "active")
-                if not self.running and not self.starting:
-                    self._set_pill("READY", active=False)
-                self.message_var.set(
-                    "Device detected. Monitoring starts automatically."
-                    if self.settings["auto_start_monitoring"]
-                    else "Device ready. Click START ALL to begin monitoring."
-                )
-                if self._auto_start_pending:
-                    self._auto_start_pending = False
-                    if chosen not in self.settings.get("known_devices", []) and chosen not in self._prompted_devices:
-                        self.root.after(400, lambda d=chosen: self.post("new_device", d))
-                    else:
-                        self.root.after(800, self.start_all)
-                elif chosen not in self.settings.get("known_devices", []) and chosen not in self._prompted_devices:
-                    self.root.after(400, lambda d=chosen: self.post("new_device", d))
-            elif unauthorized:
-                self.status_vars["adb"].set("USB authorization required")
-                self._set_dot("adb", "warn")
-                self.message_var.set("Unlock the Android device and accept the USB debugging authorization prompt.")
-            else:
-                self.status_vars["adb"].set("No device connected")
-                self._set_dot("adb", "idle")
+            payload = json.dumps({"ok": True, "devices": devices, "unauthorized": unauthorized})
         except Exception as exc:
+            payload = json.dumps({"ok": False, "error": str(exc)})
+        self.post("devices_result", payload)
+
+    def _apply_devices_result(self, payload: str) -> None:
+        try:
+            info = json.loads(payload)
+        except Exception:
+            return
+        if not info.get("ok"):
             self.status_vars["adb"].set("ADB error")
             self._set_dot("adb", "idle")
-            self.message_var.set(str(exc))
+            self.message_var.set(str(info.get("error", "ADB error")))
+            return
+        devices = info.get("devices", [])
+        unauthorized = bool(info.get("unauthorized"))
+        self.devices_list = devices
+        disp_values = [self._format_device_label(d) for d in devices]
+        if self.device_combo and self.device_combo.winfo_exists():
+            self.device_combo["values"] = disp_values
+        if devices:
+            chosen = self.selected_device if self.selected_device in devices else devices[0]
+            self.selected_device = chosen
+            if self.device_combo and self.device_combo.winfo_exists():
+                self.device_combo.set(self._format_device_label(chosen))
+            self.status_vars["adb"].set(f"{len(devices)} device(s) ready")
+            self._set_dot("adb", "active")
+            if not self.running and not self.starting:
+                self._set_pill("READY", active=False)
+            self.message_var.set(
+                "Device detected. Monitoring starts automatically."
+                if self.settings["auto_start_monitoring"]
+                else "Device ready. Click START ALL to begin monitoring."
+            )
+            if self._auto_start_pending:
+                self._auto_start_pending = False
+                if chosen not in self.settings.get("known_devices", []) and chosen not in self._prompted_devices:
+                    self.root.after(250, lambda d=chosen: self.post("new_device", d))
+                else:
+                    self.root.after(500, self.start_all)
+            elif chosen not in self.settings.get("known_devices", []) and chosen not in self._prompted_devices:
+                self.root.after(250, lambda d=chosen: self.post("new_device", d))
+        elif unauthorized:
+            self.status_vars["adb"].set("USB authorization required")
+            self._set_dot("adb", "warn")
+            self.message_var.set("Unlock the Android device and accept the USB debugging authorization prompt.")
+        else:
+            self.status_vars["adb"].set("No device connected")
+            self._set_dot("adb", "idle")
+        if self._current_page == "install_apk":
+            self._show_page("install_apk")
 
     def _scheduled_device_refresh(self) -> None:
         if not self.running and not self.starting and not self._hidden_to_tray:
@@ -2862,17 +2945,22 @@ class DashboardApp:
         if not device:
             messagebox.showinfo(APP_NAME, "No Android device selected.")
             return
-        try:
-            if not self.running:
-                _, self.viewer_package = self._select_viewer_apk(device)
-            result = run_capture([
-                str(self.adb), "-s", device, "shell", "am", "start",
-                "-n", self.viewer_package + "/com.pcdashboard.viewer.MainActivity",
-            ], timeout=20)
-            if result.returncode != 0:
-                messagebox.showerror(APP_NAME, result.stderr or result.stdout)
-        except Exception as exc:
-            messagebox.showerror(APP_NAME, str(exc))
+
+        def worker():
+            try:
+                if not self.running:
+                    _, pkg = self._select_viewer_apk(device)
+                    self.viewer_package = pkg
+                result = run_capture([
+                    str(self.adb), "-s", device, "shell", "am", "start",
+                    "-n", self.viewer_package + "/com.pcdashboard.viewer.MainActivity",
+                ], timeout=20)
+                if result.returncode != 0:
+                    self.post("open_android_err", result.stderr or result.stdout)
+            except Exception as exc:
+                self.post("open_android_err", str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def open_log(self) -> None:
         path = ROOT / "monitor.log"
