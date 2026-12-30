@@ -1,4 +1,4 @@
-name: Build PcDashboard_v1.0.0
+name: Build PcDashboard_v1.0.1
 
 on:
   push:
@@ -140,21 +140,21 @@ jobs:
       - name: Create portable ZIP
         shell: pwsh
         run: |
-          Compress-Archive -Path "dist\PCDashboard\*" -DestinationPath "dist\PcDashboard_v1.0.0-Portable-Windows-x64.zip" -Force
+          Compress-Archive -Path "dist\PCDashboard\*" -DestinationPath "dist\PcDashboard_v1.0.1-Portable-Windows-x64.zip" -Force
 
       - name: Upload Portable ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PcDashboard_v1.0.0-Portable-Windows-x64
-          path: dist/PcDashboard_v1.0.0-Portable-Windows-x64.zip
+          name: PcDashboard_v1.0.1-Portable-Windows-x64
+          path: dist/PcDashboard_v1.0.1-Portable-Windows-x64.zip
           if-no-files-found: error
           retention-days: 30
 
       - name: Upload Installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PcDashboard_v1.0.0-Setup-Windows-x64
-          path: dist/PcDashboard_v1.0.0-Setup-Windows-x64.exe
+          name: PcDashboard_v1.0.1-Setup-Windows-x64
+          path: dist/PcDashboard_v1.0.1-Setup-Windows-x64.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -165,19 +165,25 @@ jobs:
           name: ${{ github.ref_name }}
           generate_release_notes: false
           body: |
-            ## PcDashboard v1.0.0 — System Monitoring Companion
+            ## PcDashboard v1.0.1 — System Monitoring Companion
 
             Do you have an old device laying around in your drawer, collecting dust? Don't know what to do with it? Then this application is for you! This is a lightweight system monitoring app. It will reside under or beside your monitor as a little companion and show your system usages.
 
             If you are using Spotify, you can also see what track is playing and control tracks directly from the system monitor itself.
 
+            ### What's Improved in v1.0.1
+            - **Faster, smoother desktop app** — moved ADB, device-info, and startup checks off the UI thread so the installed build responds instantaneously without micro-freezes.
+            - **Optimized animations & rendering** — cached rounded-button canvas items and reduced curve overhead for noticeably smoother hover fades, toggles, and sidebar sliding.
+            - **Fixed Baobao on Android 4.4 (legacy)** — Baobao monochrome illustrations are now optimized (2.3 KB each) and embedded inline as base64 data URIs so expressions always switch immediately with zero stale cache or extra ADB pushes.
+            - **Fixed black screen / "Waiting for PcDashboard" flashes** — dashboard HTML is now pushed atomically (`index.tmp.html` → `mv -f`), redundant WebView cache clears were removed, and the viewer uses a 4-check grace window before showing the waiting screen.
+
             ### Downloads
-            - **`PcDashboard_v1.0.0-Setup-Windows-x64.exe`** — Windows installer *(recommended; includes optional "Start with Windows")*
-            - **`PcDashboard_v1.0.0-Portable-Windows-x64.zip`** — Standalone portable build *(extract and run `PCDashboard.exe`)*
+            - **`PcDashboard_v1.0.1-Setup-Windows-x64.exe`** — Windows installer *(recommended; includes optional "Start with Windows")*
+            - **`PcDashboard_v1.0.1-Portable-Windows-x64.zip`** — Standalone portable build *(extract and run `PCDashboard.exe`)*
 
             Both packages include the matching **Android 4.4–5.x** and **Android 6+** viewer APKs (zero permissions required) which PcDashboard can install directly over USB.
 
             See [README](https://github.com/Arbose25/PCDashboard#quick-setup-3-minutes) for quick 3-minute setup instructions.
           files: |
-            dist/PcDashboard_v1.0.0-Portable-Windows-x64.zip
-            dist/PcDashboard_v1.0.0-Setup-Windows-x64.exe
+            dist/PcDashboard_v1.0.1-Portable-Windows-x64.zip
+            dist/PcDashboard_v1.0.1-Setup-Windows-x64.exe

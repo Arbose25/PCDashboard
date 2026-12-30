@@ -17,12 +17,12 @@ Turn any Android phone or tablet (Android 4.4+) into a real-time external PC mon
 - **Broad Android compatibility** — dedicated APKs for **Android 4.4–5.x** (legacy WebView) and **Android 6+** (`targetSdk 34`), both supporting **auto-rotate landscape** (`sensorLandscape`).
 - **Built-in APK installer** — automatically detects new Android devices (shown as `Model [Serial]`) and asks which APK version to install, plus a dedicated **Install APK** section in the side menu to install or switch versions anytime.
 - **Real-time hardware monitoring** — dynamic CPU & GPU detection (no hardcoded names), utilization gauges, CPU/GPU temperatures, RAM usage, disk activity, network download/upload speeds, and system uptime.
-- **Ultra-low overhead** — native WinRT Spotify polling (zero helper EXEs), single LibreHardwareMonitor JSON snapshot with cached sensor IDs, persistent .NET counters, `BelowNormal` priority, and minimal SSD writes.
+- **Ultra-low overhead & instant response** — non-blocking desktop UI (background ADB/startup checks), cached rounded-canvas rendering, native WinRT Spotify polling (zero helper EXEs), single LibreHardwareMonitor JSON snapshot with cached sensor IDs, persistent .NET counters, `BelowNormal` priority, atomic HTML updates, and minimal SSD writes.
 - **Spotify Now Playing & interactive controls** — full-color album artwork (hash-cached for Android 4.4 and modern WebView) plus tap-to-control **Shuffle, Previous, Play/Pause, Next, and Repeat** over USB.
 - **8 customizable themes** — Monochrome, Pure OLED Minimal, Amber Terminal, Phosphor Green, Arctic Slate, Crimson Gaming, Nordic Paper (Light), and **Dynamic Temp-Aware**:
   - Sync the desktop app theme with Android or pick an independent PC theme.
   - Separate custom sliders for **Usage (`%`)** and **Temperature (`°C`/`°F`)** with customizable **Normal / Medium / Redline** colors.
-  - Optional monochrome **Baobao** dog companion inside CPU & GPU cards that reacts to temperatures (happy / fine / sad), switchable on or off.
+  - Optional monochrome **Baobao** dog companion inside CPU & GPU cards (embedded inline for instant updates even on Android 4.4) that reacts to temperatures (happy / fine / sad), switchable on or off.
 - **Polished Windows desktop app** — custom Windows & Android gauge icons, theme-matched native titlebar, rounded cards with soft shadows, smooth hover & slide-out menu animations, animated toggle switches, optional **minimize to system tray**, live settings (`2s / 3s / 5s / 10s` refresh, `°C / °F`, show/hide Spotify bar), **Open Log**, and **Check for Updates**.
 - **Clean startup & exit** — optional **Start with Windows** (installer edition only, toggled in Settings) and automatic cleanup of all background helper processes when closed.
 
@@ -40,8 +40,8 @@ Turn any Android phone or tablet (Android 4.4+) into a real-time external PC mon
 ### Step 2 — Install or Extract PcDashboard on Windows
 Download **one** option from the [Releases](https://github.com/Arbose25/PCDashboard/releases) page:
 
-- **Installer (recommended):** Run `PcDashboard_v1.0.0-Setup-Windows-x64.exe`. *(Includes optional "Start PcDashboard when Windows starts".)*
-- **Portable:** Extract `PcDashboard_v1.0.0-Portable-Windows-x64.zip` into a normal folder (e.g., `C:\PcDashboard`) and keep all files together.
+- **Installer (recommended):** Run `PcDashboard_v1.0.1-Setup-Windows-x64.exe`. *(Includes optional "Start PcDashboard when Windows starts".)*
+- **Portable:** Extract `PcDashboard_v1.0.1-Portable-Windows-x64.zip` into a normal folder (e.g., `C:\PcDashboard`) and keep all files together.
 
 ### Step 3 — Launch & Connect
 1. Open **PcDashboard.exe** and approve the Windows administrator prompt so hardware sensors can be read.

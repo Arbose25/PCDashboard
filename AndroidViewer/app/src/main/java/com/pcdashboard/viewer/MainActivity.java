@@ -22,12 +22,16 @@ public class MainActivity extends Activity {
     private static final String CMD_SOCKET_NAME = "pcdashboard_cmd";
     private static final String CMD_SCHEME = "pcd://";
     private static final long CHECK_INTERVAL_MS = 1000L;
+    private static final long MIN_HTML_BYTES = 128L;
+    private static final int MISSING_GRACE_CHECKS = 4;
 
     private File dashboardFile;
     private WebView webView;
     private TextView message;
     private long lastLoadedModified = -1L;
     private long lastLoadedLength = -1L;
+    private boolean hasLoadedOnce = false;
+    private int missingCount = 0;
     private volatile boolean isActive = false;
 
     private LocalServerSocket serverSocket;
@@ -40,27 +44,32 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler();
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
-            if (!isActive) return;
+            if (!isActive || isFinishing()) return;
 
             File page = dashboardFile;
-            if (page != null && page.exists() && page.length() > 0) {
+            boolean ready = page != null && page.exists() && page.length() >= MIN_HTML_BYTES;
+            if (ready) {
+                missingCount = 0;
                 long modified = page.lastModified();
                 long length = page.length();
-                if (message.getVisibility() == View.VISIBLE) {
-                    message.setVisibility(View.GONE);
-                }
                 if (modified != lastLoadedModified || length != lastLoadedLength) {
                     lastLoadedModified = modified;
                     lastLoadedLength = length;
-                    // Clear RAM-only image cache so Android 4.4 WebView releases old artwork bitmaps
-                    // and never serves stale local file:// album covers.
-                    webView.clearCache(false);
                     webView.loadUrl("file://" + page.getAbsolutePath());
+                } else if (hasLoadedOnce && message.getVisibility() == View.VISIBLE) {
+                    message.setVisibility(View.GONE);
                 }
             } else {
-                lastLoadedModified = -1L;
-                lastLoadedLength = -1L;
-                showMessage("Waiting for PcDashboard over USB...\nConnect the device to your PC and start PcDashboard.");
+                missingCount++;
+                // Require several consecutive misses before showing the waiting screen so
+                // transient USB transfers or filesystem updates never cause black flashes.
+                if (!hasLoadedOnce || missingCount >= MISSING_GRACE_CHECKS) {
+                    showMessage("Waiting for PcDashboard over USB...\nConnect the device to your PC and start PcDashboard.");
+                    if (missingCount >= MISSING_GRACE_CHECKS) {
+                        lastLoadedModified = -1L;
+                        lastLoadedLength = -1L;
+                    }
+                }
             }
             handler.postDelayed(this, CHECK_INTERVAL_MS);
         }
@@ -218,6 +227,16 @@ public class MainActivity extends Activity {
                 }
                 return false;
             }
+
+            @Override public void onPageFinished(WebView view, String url) {
+                if (url != null && url.startsWith("file://")) {
+                    hasLoadedOnce = true;
+                    missingCount = 0;
+                    if (message.getVisibility() == View.VISIBLE) {
+                        message.setVisibility(View.GONE);
+                    }
+                }
+            }
         });
         root.addView(webView, new FrameLayout.LayoutParams(-1, -1));
 
@@ -226,6 +245,7 @@ public class MainActivity extends Activity {
         message.setTextSize(18);
         message.setPadding(24, 24, 24, 24);
         message.setBackgroundColor(0xFF000000);
+        message.setVisibility(View.GONE);
         root.addView(message, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
     }
@@ -247,7 +267,9 @@ public class MainActivity extends Activity {
 
     private void showMessage(String text) {
         message.setText(text);
-        message.setVisibility(View.VISIBLE);
+        if (message.getVisibility() != View.VISIBLE) {
+            message.setVisibility(View.VISIBLE);
+        }
     }
 
     @Override public void onDestroy() {

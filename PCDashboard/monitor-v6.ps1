@@ -14,7 +14,6 @@ $tempMetaFile = Join-Path $folder ("album_art.meta." + $PID + ".tmp")
 $themesFile = Join-Path $folder "themes.json"
 $settingsFile = Join-Path $folder "settings.json"
 $assetsDir = Join-Path $folder "assets"
-$baobaoPushed = $false
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $invCulture = [System.Globalization.CultureInfo]::InvariantCulture
 $pollIntervalMs = 5000
@@ -63,7 +62,7 @@ if (-not $createdNewMutex) {
 # ------------------------------------------
 
 Write-Host "=================================="
-Write-Host "        PcDashboard V2"
+Write-Host "       PcDashboard v1.0.1"
 Write-Host "  System Monitoring Companion"
 Write-Host "=================================="
 
@@ -522,15 +521,35 @@ function Get-UsageArcColor($theme, [double]$pct) {
     return [string]$script:appSettings.temp_normal_color
 }
 
+# Pre-encode Baobao PNGs once into inline base64 data URIs so Android 4.4 WebView
+# NEVER serves stale file:// images and switches expressions instantaneously with zero extra ADB pushes.
+$baobaoDataUris = @{}
+foreach ($pair in @(
+    @{ Key = "happy"; File = "baobao_happy.png" },
+    @{ Key = "fine";  File = "baobao_fine.png" },
+    @{ Key = "sad";   File = "baobao_sad.png" }
+)) {
+    try {
+        $dogPath = Join-Path $assetsDir $pair.File
+        if (Test-Path $dogPath) {
+            $b64 = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($dogPath))
+            $baobaoDataUris[$pair.Key] = "data:image/png;base64,$b64"
+        }
+    }
+    catch {}
+}
+
 function Get-BaobaoCell($theme, [double]$tempC, [bool]$valid) {
     if (-not [bool]$theme.dynamic_temp -or -not [bool]$script:appSettings.baobao_enabled) { return "" }
-    $imgName = "baobao_fine.png"
+    $mood = "fine"
     if ($valid) {
-        if ($tempC -ge [double]$script:appSettings.temp_hot_c) { $imgName = "baobao_sad.png" }
-        elseif ($tempC -ge [double]$script:appSettings.temp_warm_c) { $imgName = "baobao_fine.png" }
-        else { $imgName = "baobao_happy.png" }
+        if ($tempC -ge [double]$script:appSettings.temp_hot_c) { $mood = "sad" }
+        elseif ($tempC -ge [double]$script:appSettings.temp_warm_c) { $mood = "fine" }
+        else { $mood = "happy" }
     }
-    return "<td class=`"dog-cell`"><img class=`"dog-img`" src=`"$imgName`" alt=`"`"></td>"
+    if (-not $script:baobaoDataUris.ContainsKey($mood)) { return "" }
+    $uri = $script:baobaoDataUris[$mood]
+    return "<td class=`"dog-cell`"><img class=`"dog-img`" src=`"$uri`" alt=`"`"></td>"
 }
 
 Update-SettingsIfChanged
@@ -1317,23 +1336,14 @@ $spotifyRowHTML
             }
         }
 
-        # Push Baobao monochrome PNGs once when Dynamic Temp-Aware + Baobao are enabled.
-        if (-not $baobaoPushed -and [bool]$theme.dynamic_temp -and [bool]$appSettings.baobao_enabled) {
-            $allDogsOk = $true
-            foreach ($dogFile in @("baobao_happy.png", "baobao_fine.png", "baobao_sad.png")) {
-                $localDog = Join-Path $assetsDir $dogFile
-                if (Test-Path $localDog) {
-                    if (-not (Invoke-AdbQuiet "-s `"$device`" push `"$localDog`" `"$remoteDir/$dogFile`"" 8000)) {
-                        $allDogsOk = $false
-                    }
-                }
-            }
-            if ($allDogsOk) { $baobaoPushed = $true }
-        }
-
+        # Write HTML locally (atomic, no BOM) and push atomically to Android via temp file + mv
+        # so the viewer never reads a truncated/empty index.html mid-transfer.
         [System.IO.File]::WriteAllText($tempFile, $html, $utf8NoBom)
         Move-Item -Path $tempFile -Destination $htmlFile -Force
-        $null = Invoke-AdbQuiet "-s `"$device`" push `"$htmlFile`" `"$remoteDir/index.html`"" 8000
+        $remoteTmp = "$remoteDir/index.tmp.html"
+        if (Invoke-AdbQuiet "-s `"$device`" push `"$htmlFile`" `"$remoteTmp`"" 8000) {
+            $null = Invoke-AdbQuiet "-s `"$device`" shell mv -f `"$remoteTmp`" `"$remoteDir/index.html`"" 5000
+        }
 
         if ($cycleCount -eq 1 -or ($cycleCount % 12) -eq 0) {
             Write-Host "Status $time | CPU: $cpuText% ($cpuTempDisplay) | GPU: $gpuText% ($gpuTempDisplay) | RAM: $ramText% | Disk: $diskText%"

@@ -1,5 +1,5 @@
 #define AppName "PcDashboard"
-#define AppVersion "1.0.0"
+#define AppVersion "1.0.1"
 
 [Setup]
 AppId={{B72F7E83-2C2D-4B87-A6D3-BF6B0A72D3E1}
@@ -12,7 +12,7 @@ DefaultDirName={autopf}\PcDashboard
 DefaultGroupName=PcDashboard
 SourceDir=..
 OutputDir=dist
-OutputBaseFilename=PcDashboard_v1.0.0-Setup-Windows-x64
+OutputBaseFilename=PcDashboard_v1.0.1-Setup-Windows-x64
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=admin
 Compression=lzma2
